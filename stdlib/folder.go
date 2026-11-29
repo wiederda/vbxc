@@ -9,6 +9,8 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"io/fs"
 	"os"
@@ -788,6 +790,75 @@ func initFolderFunctions() {
 		}
 
 		return valpkg.Value{Kind: valpkg.KindArr, Arr: out}
+	})
+
+	// folder.Changed
+	Register(ns+"Changed", "folder", "path, stateFile [, ignore, useHash]", "Prüft, ob sich Dateien im Ordner seit dem letzten Aufruf geändert haben (neu, gelöscht, geändert). Der Zustand wird in stateFile gespeichert. Erster Aufruf (keine stateFile) legt nur die Basis an und gibt False zurück.", func(args []valpkg.Value) valpkg.Value {
+		if len(args) < 2 {
+			return valpkg.ErrorVal("usage: folder.Changed(path, stateFile [, ignore, useHash])")
+		}
+		root, errVal := absPathVal(args[0].Str)
+		if errVal != nil {
+			return *errVal
+		}
+		stateFile, errVal := absPathVal(args[1].Str)
+		if errVal != nil {
+			return *errVal
+		}
+
+		opts := FolderOptions{Path: root, Recursive: true}
+		if len(args) >= 3 {
+			opts.Ignore = make(map[string]bool)
+			if args[2].Kind == valpkg.KindArr {
+				for _, v := range args[2].Arr {
+					if n := strings.TrimSpace(v.Str); n != "" {
+						opts.Ignore[n] = true
+					}
+				}
+			} else {
+				for _, s := range strings.Split(args[2].Str, ",") {
+					if n := strings.TrimSpace(s); n != "" {
+						opts.Ignore[n] = true
+					}
+				}
+			}
+		}
+		useHash := len(args) >= 4 && fileTruthy(args[3])
+
+		var lines []string
+		err := WalkFolder(opts, func(it FolderItem) error {
+			if it.Info == nil || it.Info.IsDir() {
+				return nil
+			}
+			rel, rerr := filepath.Rel(root, it.Path)
+			if rerr != nil {
+				return nil
+			}
+			line := fmt.Sprintf("%s|%d|%d", filepath.ToSlash(rel), it.Info.Size(), it.Info.ModTime().UnixNano())
+			if useHash {
+				if h, herr := fileHash(it.Path); herr == nil {
+					line += "|" + h
+				}
+			}
+			lines = append(lines, line)
+			return nil
+		})
+		if err != nil {
+			return valpkg.ErrorVal("folder.Changed: " + err.Error())
+		}
+
+		sort.Strings(lines)
+		sum := sha256.Sum256([]byte(strings.Join(lines, "\n")))
+		current := hex.EncodeToString(sum[:])
+
+		old, rerr := os.ReadFile(stateFile)
+		if werr := os.WriteFile(stateFile, []byte(current), 0644); werr != nil {
+			return valpkg.ErrorVal("folder.Changed: stateFile konnte nicht geschrieben werden: " + werr.Error())
+		}
+		if rerr != nil {
+			return valpkg.BoolVal(false) // erster Lauf: nur Basis angelegt
+		}
+		return valpkg.BoolVal(strings.TrimSpace(string(old)) != current)
 	})
 
 	// folder.CheckHash

@@ -310,6 +310,39 @@ Dim folders = folder.GetDirectories("C:\MyOrdner", "Ordner_Backup")
 
 ---
 
+## folder.Changed(path, stateFile [, ignore, useHash])
+- **Konkret:**
+  Prüft, ob sich Dateien in einem Verzeichnis (rekursiv) seit dem letzten Aufruf geändert haben.
+  Berücksichtigt werden neue, gelöschte und geänderte Dateien. Dazu wird aus relativem Pfad, Größe und
+  Änderungszeit aller Dateien ein Fingerprint (SHA256) berechnet und mit dem Fingerprint
+  aus `stateFile` verglichen. Anschließend wird der neue Fingerprint in `stateFile` gespeichert.
+  Typischer Einsatz: Container oder Dienst nur dann neu starten, wenn sich Dateien im Projektverzeichnis geändert haben.
+- **Parameter:**
+  - `path`: Zu überwachendes Verzeichnis.
+  - `stateFile`: Datei, in der der Fingerprint des letzten Aufrufs abgelegt wird. Wird beim ersten Aufruf angelegt.
+    Sollte **nicht** innerhalb von `path` liegen, sonst meldet sich die Datei bei jedem Lauf selbst als Änderung.
+  - `ignore`: Optional. Datei-/Ordnernamen (Basename), die ignoriert werden. Komma-String (`"logs, .git"`)
+    oder Array (`{"logs", ".git"}`). Ein ignorierter Ordner wird komplett übersprungen.
+  - `useHash`: Optional. `BoolVal` – bei `true` fließt zusätzlich der SHA256-Hash jeder Datei ein.
+    Zuverlässiger bei ungenauen Zeitstempeln (z. B. SMB-Freigaben), aber langsamer, da jede Datei gelesen wird.
+- **Rückgabe:**
+  `BoolVal`
+  `true` wenn sich etwas geändert hat, sonst `false`. `ErrorVal`, wenn `stateFile` nicht geschrieben werden kann.
+- **Hinweis:**
+  Beim ersten Aufruf (keine `stateFile` vorhanden) wird nur die Basis angelegt und `false` zurückgegeben.
+  Der neue Zustand wird sofort gespeichert. Schlägt eine Folgeaktion (z. B. der Neustart) fehl,
+  meldet der nächste Aufruf deshalb `false`.
+  Dateien, die sich bei jedem Lauf ändern (Logs, temporäre Dateien, Datenbankdateien), gehören in `ignore`.
+  Nicht lesbare Unterordner werden still übersprungen.
+- **Beispiel:**
+```vbx
+If folder.Changed("C:\docker\meinapp", "C:\docker\meinapp.state", "logs,.git") Then
+    ' Container neu starten
+End If
+```
+
+---
+
 ## folder.SecureDelete(path)
 - **Konkret:**
   Löscht ein Verzeichnis rekursiv durch kryptografisches Shredding jeder einzelnen Datei.
