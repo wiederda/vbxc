@@ -1,0 +1,77 @@
+//go:build windows
+
+package logging
+
+import (
+	"fmt"
+
+	"golang.org/x/sys/windows/registry"
+	"golang.org/x/sys/windows/svc/eventlog"
+
+	"vbxc/host"
+)
+
+// eventLogAppKey ist der Registrierungspfad der klassischen
+// Anwendungsereignisquellen unter Windows.
+const eventLogAppKey = `SYSTEM\CurrentControlSet\Services\EventLog\Application`
+
+// eventSink schreibt in das Windows-Ereignisprotokoll.
+type eventSink interface {
+	Write(level host.Level, id uint32, msg string) error
+	Close() error
+}
+
+type winEventSink struct {
+	log *eventlog.Log
+}
+
+// openEventSink öffnet die gemeinsame, bei der Installation registrierte
+// Ereignisquelle. Der Dienst selbst legt keine Quelle an.
+func openEventSink() (eventSink, error) {
+	l, err := eventlog.Open(EventSource)
+	if err != nil {
+		return nil, err
+	}
+	return &winEventSink{log: l}, nil
+}
+
+func (s *winEventSink) Write(level host.Level, id uint32, msg string) error {
+	switch level {
+	case host.LevelWarning:
+		return s.log.Warning(id, msg)
+	case host.LevelError, host.LevelCritical:
+		return s.log.Error(id, msg)
+	default:
+		return s.log.Info(id, msg)
+	}
+}
+
+func (s *winEventSink) Close() error { return s.log.Close() }
+
+// EnsureEventSource registriert die gemeinsame Ereignisquelle VBX, falls sie
+// noch nicht vorhanden ist. Die Funktion benötigt Administratorrechte und wird
+// nur vom Installationsmechanismus aufgerufen, nicht bei jedem Dienststart.
+func EnsureEventSource() error {
+	if key, err := registry.OpenKey(registry.LOCAL_MACHINE, eventLogAppKey+`\`+EventSource, registry.READ); err == nil {
+		key.Close()
+		return nil
+	}
+	if err := eventlog.InstallAsEventCreate(EventSource, eventlog.Info|eventlog.Warning|eventlog.Error); err != nil {
+		return fmt.Errorf("Ereignisquelle %q: %w", EventSource, err)
+	}
+	return nil
+}
+
+// RemoveEventSource entfernt die gemeinsame Ereignisquelle. Sie darf erst
+// entfernt werden, wenn kein VBX-Dienst mehr installiert ist.
+func RemoveEventSource() error {
+	appKey, err := registry.OpenKey(registry.LOCAL_MACHINE, eventLogAppKey, registry.SET_VALUE)
+	if err != nil {
+		return err
+	}
+	defer appKey.Close()
+	if err := registry.DeleteKey(appKey, EventSource); err != nil && err != registry.ErrNotExist {
+		return err
+	}
+	return nil
+}
