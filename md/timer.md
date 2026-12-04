@@ -36,11 +36,13 @@ Fehlt beides, protokolliert VBXD eine Warnung und lässt den Timer weiterlaufen.
 
 - **Konkret:**
   Startet einen Timer. Ein bereits vorhandener Timer mit demselben Namen wird
-  ersetzt.
+  nicht doppelt angelegt; sein Intervall wird aktualisiert und er wird wieder
+  aktiviert.
 - **Parameter:**
   - `name`: Eindeutiger Name des Timers.
   - `intervalMs`: Intervall in Millisekunden, muss größer als 0 sein.
-  - `oneShot`: Optional. `true` = nur einmal auslösen, danach entfernt.
+  - `oneShot`: Optional. `true` = nur einmal auslösen, danach automatisch
+    stoppen. Die Definition bleibt für ein späteres `timer.Restart` erhalten.
 - **Rückgabe:**
   `BoolVal(true)` oder Fehlerwert.
 
@@ -49,9 +51,72 @@ Fehlt beides, protokolliert VBXD eine Warnung und lässt den Timer weiterlaufen.
 ## timer.Stop(name)
 
 - **Konkret:**
-  Stoppt den Timer und entfernt ihn. Ein unbekannter Name ist ein Fehler.
+  Stoppt den Timer. Definition und Intervall bleiben erhalten, damit
+  `timer.Restart` ihn später wieder aufnehmen kann. Ein unbekannter Name ist
+  ein Fehler.
 - **Parameter:**
   - `name`: Name des Timers.
+- **Rückgabe:**
+  `BoolVal(true)` oder Fehlerwert.
+
+---
+
+## timer.StopAll()
+
+- **Konkret:**
+  Stoppt alle Timer. Die einzelnen Definitionen und Intervalle bleiben
+  erhalten.
+- **Rückgabe:**
+  `BoolVal(true)` oder Fehlerwert.
+
+---
+
+## timer.Restart(name)
+
+- **Konkret:**
+  Startet einen Timer mit seinem zuletzt gespeicherten Intervall neu. Ein
+  unbekannter Name ist ein Fehler.
+- **Parameter:**
+  - `name`: Name des Timers.
+- **Rückgabe:**
+  `BoolVal(true)` oder Fehlerwert.
+
+---
+
+## timer.Enabled(name)
+
+- **Konkret:**
+  Fragt ab, ob der Timer aktiv ist. Ein gestoppter oder bereits ausgelöster
+  einmaliger Timer liefert `false`. Ein unbekannter Name ist ein Fehler.
+- **Parameter:**
+  - `name`: Name des Timers.
+- **Rückgabe:**
+  `BoolVal` oder Fehlerwert.
+
+---
+
+## timer.Interval(name)
+
+- **Konkret:**
+  Liefert das aktuelle Intervall des Timers in Millisekunden. Ein unbekannter
+  Name ist ein Fehler.
+- **Parameter:**
+  - `name`: Name des Timers.
+- **Rückgabe:**
+  `NumVal` (Millisekunden) oder Fehlerwert.
+
+---
+
+## timer.SetInterval(name, intervalMs)
+
+- **Konkret:**
+  Ändert das Intervall eines Timers. Ein laufender Timer beginnt die
+  Zeitmessung neu und wartet das neue vollständige Intervall ab. Ein
+  gestoppter Timer übernimmt nur den neuen Wert und bleibt gestoppt. Ein
+  unbekannter Name ist ein Fehler.
+- **Parameter:**
+  - `name`: Name des Timers.
+  - `intervalMs`: Neues Intervall in Millisekunden, muss größer als 0 sein.
 - **Rückgabe:**
   `BoolVal(true)` oder Fehlerwert.
 
@@ -108,8 +173,12 @@ Fehlt beides, protokolliert VBXD eine Warnung und lässt den Timer weiterlaufen.
   Timer nicht dauerhaft.
 - Alle VBX-Aufrufe werden von VBXD serialisiert, damit der Interpreterzustand
   nie gleichzeitig verändert wird.
+- Ein gestoppter Timer behält seine Definition und sein Intervall. Ein
+  einmaliger Timer wird nach seiner Auslösung automatisch gestoppt, bleibt
+  aber ebenfalls definiert.
 - Während `OnPause` werden keine Timer ausgelöst; laufende Rückrufe werden
   nicht unterbrochen.
-- Beim Beenden werden keine neuen Auslösungen mehr angenommen.
+- Beim Beenden werden keine neuen Auslösungen mehr angenommen. Laufende
+  Rückrufe werden bis zum `shutdown_timeout` abgewartet.
 - Ein Fehler in einem Timer-Rückruf wird protokolliert und beendet den Dienst
   nicht.

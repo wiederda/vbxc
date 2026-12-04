@@ -130,6 +130,13 @@ type Func struct {
 	Pos      []Pos
 }
 
+// Laufzeitmodi einer VBB-Datei. Der Modus wird von VBXC beim Kompilieren in
+// den Metadaten hinterlegt und von VBXR/VBXD vor der Ausführung geprüft.
+const (
+	ModeInteractive = "interactive"
+	ModeService     = "service"
+)
+
 type Chunk struct {
 	Name   string
 	Code   []Instr
@@ -137,6 +144,10 @@ type Chunk struct {
 	Consts []value.Value
 	Names  []string
 	Files  []string
+
+	// Mode ist der vorgesehene Laufzeitmodus (ModeInteractive oder
+	// ModeService). Ältere Dateien ohne Modusangabe gelten als interaktiv.
+	Mode string
 
 	Selects []SelectTable // Dispatch-Tabellen für Select Case
 
@@ -147,4 +158,28 @@ type Chunk struct {
 	// Ausführen nachgeladen (eingebaute Namespaces übersprungen, der Rest
 	// muss als WASM-Plugin plugins/<name>.wasm vorliegen).
 	Modules []string
+}
+
+// RuntimeMode liefert den vorgesehenen Laufzeitmodus. Dateien aus älteren
+// VBXC-Versionen ohne Modusangabe werden als interaktiv behandelt.
+func (c *Chunk) RuntimeMode() string {
+	if c == nil || c.Mode == "" {
+		return ModeInteractive
+	}
+	return c.Mode
+}
+
+// HasProc meldet, ob der Chunk eine Function oder ein Sub mit diesem Namen
+// definiert. VBXD prüft damit die verpflichtenden Lebenszyklusprozeduren vor
+// dem Start der VM.
+func (c *Chunk) HasProc(name string) bool {
+	if c == nil {
+		return false
+	}
+	for i := range c.Funcs {
+		if c.Funcs[i].Name == name {
+			return true
+		}
+	}
+	return false
 }

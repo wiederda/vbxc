@@ -1,0 +1,415 @@
+# VBXC – Compiler und Entwicklungswerkzeug
+
+VBXC ist das Compiler- und Entwicklungswerkzeug von VBX. Es verarbeitet `.vb`-Quelldateien, kann Skripte direkt ausführen, erstellt zielsystemspezifische `.vbb`-Dateien und stellt verschiedene Analysewerkzeuge bereit.
+
+VBXC ist keine Runtime für kompilierte Programme. Dafür ist VBXR vorgesehen. Windows-Dienstprogramme werden über VBXD ausgeführt.
+
+## 1. Aufgaben von VBXC
+
+VBXC übernimmt folgende Aufgaben:
+
+- Direkte Ausführung von `.vb`-Quelldateien über den Evaluator
+- Prüfung von Skripten ohne Ausführung
+- Kompilierung von `.vb`-Dateien in `.vbb`-Dateien
+- Erzeugung von zielsystemspezifischem x86-64-Maschinencode
+- Auflösung und Einbettung von Include-Dateien
+- Verarbeitung von Direktiven wie `#use` und `#requires`
+- Analyse von Bytecode, Syntaxbaum und Tokens
+- Bereitstellung von Hilfe zu Namespaces und Modulen
+
+VBXC erzeugt keine eigenständigen ausführbaren `.exe`-Dateien.
+
+## 2. Befehle
+
+### 2.1 Übersicht
+
+```bash
+vbxc <quelle.vb>
+
+vbxc build windows|linux <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]
+
+vbxc dis <quelle.vb | ziel.vbb>
+vbxc ast <quelle.vb>
+vbxc -dryrun <quelle.vb>
+vbxc tokens <quelle.vb>
+
+vbxc -h [namespace]
+vbxc help <namespace>
+
+vbxc -modules=<modul> -h
+vbxc -const -h
+vbxc -shell -h
+
+vbxc -v
+```
+
+### 2.2 Befehle im Einzelnen
+
+| Befehl | Beschreibung |
+|---|---|
+| `vbxc <quelle.vb>` | Führt ein VBX-Skript direkt aus |
+| `vbxc build windows <quelle.vb>` | Erstellt eine `.vbb`-Datei für Windows/amd64 |
+| `vbxc build linux <quelle.vb>` | Erstellt eine `.vbb`-Datei für Linux/amd64 |
+| `-o <ziel.vbb>` | Legt den Namen und Pfad der Ausgabedatei fest |
+| `-service` | Erzwingt ein Dienstprogramm (VBXD); verlangt `OnStart` und `OnStop` |
+| `-interactive` | Erzwingt ein interaktives Programm (VBXR) |
+| `dis` | Gibt den Bytecode lesbar aus (Disassembler) |
+| `ast` | Zeigt den Syntaxbaum mit Zeilennummern |
+| `-dryrun` | Prüft das Skript, ohne es auszuführen |
+| `tokens` | Zeigt die Tokens mit Zeilennummern |
+| `-h` | Zeigt die allgemeine Hilfe |
+| `-h <namespace>` | Zeigt die Funktionen eines Namespaces |
+| `help <namespace>` | Zeigt die Funktionen eines Namespaces |
+| `-modules=<modul> -h` | Zeigt die Hilfe zu einem optionalen Modul |
+| `-const -h` | Zeigt die verfügbaren Konstanten |
+| `-shell -h` | Zeigt die Hilfe zur Shell |
+| `-v` | Zeigt die Versionsinformationen |
+
+Ohne Unterbefehl führt `vbxc <quelle.vb>` das Skript direkt aus.
+
+Bei `build` sind ausschließlich `windows` und `linux` als Zielbetriebssystem vorgesehen. Ohne Angabe von `-o` erhält die Ausgabedatei den Namen der Quelldatei mit der Endung `.vbb`.
+
+## 3. Ausführungsmodi
+
+VBXC unterscheidet anhand der Dateiendung zwischen Quelltext und kompilierten Dateien.
+
+### 3.1 VB-Quelldateien
+
+Eine `.vb`-Datei wird durch Lexer und Parser verarbeitet und anschließend direkt über den Evaluator ausgeführt.
+
+Dabei gilt:
+
+- Es wird keine `.vbb`-Datei erzeugt.
+- Die Ausführung erfolgt unmittelbar im VBXC-Prozess.
+- Die Ausführung erfolgt ohne vorherige Bytecode-Erzeugung.
+
+Beispiel:
+
+```bash
+vbxc script.vb
+```
+
+### 3.2 VBB-Dateien
+
+Eine `.vbb`-Datei wird von VBXC nicht ausgeführt.
+
+VBXC kann `.vbb`-Dateien inspizieren und deren Bytecode anzeigen. Für die Ausführung ist die Runtime VBXR vorgesehen.
+
+VBXR akzeptiert ausschließlich `.vbb`-Dateien mit vorab erzeugtem Maschinencode.
+
+## 4. Kompilierung und VBB-Dateien
+
+### 4.1 Erstellen einer VBB-Datei
+
+Die Kompilierung erfolgt mit `build`:
+
+```bash
+vbxc build windows server.vb
+vbxc build linux server.vb
+```
+
+Mit `-o` kann ein eigener Ausgabepfad angegeben werden:
+
+```bash
+vbxc build windows server.vb -o output/server.vbb
+```
+
+Das Ergebnis ist eine `.vbb`-Datei. Sie enthält den kompilierten Programmcode und die für das gewählte Zielsystem erzeugten Maschinencode-Daten.
+
+Den Laufzeitmodus erkennt `build` automatisch: Ein Programm, das `OnStart` und
+`OnStop` definiert, wird als Dienstprogramm für VBXD gebaut, alle anderen als
+interaktives Programm für VBXR. `-service` und `-interactive` erzwingen den
+Modus ausdrücklich. Da VBXD beide Lebenszyklusprozeduren verlangt, wird ein
+Programm mit nur einer der beiden Prozeduren mit einer Fehlermeldung
+abgelehnt.
+
+### 4.2 Eigenschaften
+
+Eine `.vbb`-Datei besitzt folgende Eigenschaften:
+
+- Sie enthält den kompilierten Chunk und Maschinencode-Daten für unterstützte Bereiche.
+- Nicht übersetzte Instruktionen bleiben als VM-Code erhalten.
+- Die Inhalte werden gzip-komprimiert gespeichert.
+- Die Datei enthält eine Formatkennung und eine Formatversion.
+- Die Komprimierung stellt keine Verschlüsselung dar.
+- Die Datei ist an das beim Build gewählte Betriebssystem und die Architektur `amd64` gebunden.
+- Aufgelöste Include-Dateien werden in die `.vbb`-Datei übernommen.
+- Die verwendeten `#use`-Angaben werden gespeichert.
+- Benötigte WASM-Plugins müssen zusätzlich auf dem Zielsystem vorhanden sein.
+
+Auf dem Zielsystem wird VBXR benötigt, nicht jedoch der Compiler.
+
+Eine `.vbb`-Datei ist keine eigenständige ausführbare Datei.
+
+### 4.3 Ausführungsschutz
+
+VBXC prüft den Quelltext vollständig, bevor er kompiliert wird.
+
+Dabei werden unter anderem Syntaxfehler erkannt und mit Dateiname und Zeile ausgegeben.
+
+Beim Laden einer `.vbb`-Datei werden unter anderem folgende Prüfungen vorgenommen:
+
+- Formatkennung und Formatversion müssen gültig sein.
+- Beschädigte oder fremde Dateien werden abgelehnt.
+- Instruktionen und Operanden werden geprüft.
+- Sprungziele müssen innerhalb des gültigen Programmbereichs liegen.
+
+Erst nach erfolgreicher Prüfung wird der Programmcode an die Runtime übergeben.
+
+## 5. Vorab erzeugter Maschinencode (x86-64)
+
+VBXC erzeugt beim Build für unterstützte Bytecode-Bereiche bereits x86-64-Maschinencode. Dieser wird in der `.vbb`-Datei gespeichert.
+
+VBXR lädt den Maschinencode und führt nicht unterstützte Bereiche weiterhin über die VM aus.
+
+### 5.1 Ablauf
+
+1. VBXC übersetzt unterstützte Bytecode-Bereiche während des Builds.
+2. Der erzeugte Maschinencode wird in der `.vbb`-Datei gespeichert.
+3. VBXR lädt den Maschinencode in ausführbaren Speicher.
+4. Nicht unterstützte Instruktionen werden über die VM ausgeführt.
+
+Die Übersetzung erfolgt nicht erst beim Start des Programms.
+
+### 5.2 Sicherheitsmodell
+
+Der Maschinencode schreibt nur Zeiger auf Speicher, der während der gesamten Programmlaufzeit stabil und über das Programm erreichbar ist.
+
+Dazu gehören String-Konstanten und native `&`-Ergebnisse. Andere Werte werden nur als `Kind`, `Num` und `Bool` beziehungsweise Null (`Kind = 7`) geschrieben.
+
+Dynamische Werte mit Zeigern, beispielsweise Strings aus Variablen oder Funktionen, Arrays, Objekte, Maps, Fehler und Nil, werden durch einen Deopt-Wächter abgesichert.
+
+Erkennt der Code einen solchen Wert, kehrt er vor der Ausführung in die Interpretation zurück. Die weitere Verarbeitung erfolgt dann über die VM.
+
+Auch folgende Fälle führen zur Deoptimierung:
+
+- Vergleiche mit NaN
+- Unbekannte Variablen
+- Verletzungen von Konstanten
+- Nicht übersetzbare Operationen
+
+An Rückwärtssprüngen befinden sich Budget-Safepoints. Da Maschinencode nicht unmittelbar durch Go unterbrochen werden kann, geben diese Safepoints die Kontrolle an die VM zurück.
+
+### 5.3 Unterstützte Bereiche
+
+Übersetzt werden zusammenhängende Bytecode-Bereiche mit:
+
+- Numerischen Operationen
+- String-Konstanten
+- `&` für String + String
+- `math.Abs`
+- `math.Sign`
+- `math.Sqrt`
+- `math.Min`
+- `math.Max`
+- `math.Mod`
+- `math.Floor`
+- `math.Ceil`
+- `math.Trunc`
+- `math.Int`
+
+Die genannten Math-Funktionen werden bei numerischen Argumenten unterstützt.
+
+`For Each`-Schleifen können nativ ausgeführt werden, wenn das iterierbare Objekt ein eindimensionales Array ist und die Schleifenvariablen bereits existieren.
+
+Elemente der Typen Num, Bool und Null werden direkt geschrieben. Strings, zweidimensionale Arrays und Maps führen zur Deoptimierung in die VM.
+
+Allgemeine Funktionsaufrufe, übrige Array- und Map-Operationen sowie nicht unterstützte Laufzeitwerte werden weiterhin über die VM ausgeführt.
+
+Auf Nicht-x86-64-Plattformen (`GOARCH` ungleich `amd64`) wird kein Maschinencode erzeugt.
+
+### 5.4 Statistik
+
+Die in der `.vbb`-Datei eingebettete Statistik kann mit VBXR angezeigt werden:
+
+```bash
+vbxr --jit-stats server.vbb
+```
+
+Die tatsächliche Beschleunigung hängt vom jeweiligen Programm ab. Nicht unterstützte Bereiche laufen weiterhin über die VM.
+
+## 6. Include
+
+Mit `include` können weitere VBX-Dateien eingebunden werden.
+
+```vbx
+include "tools.vb"
+include "lib/helpers.vb"
+```
+
+VBXC löst Includes während der Kompilierung auf und übernimmt deren Inhalte in den Bytecode.
+
+Dabei gelten folgende Regeln:
+
+- Relative Pfade werden unterstützt.
+- Eine Datei wird nur einmal geladen.
+- Rekursive Includes werden erkannt.
+- Include-Schleifen führen zu einem Fehler.
+- Eine erzeugte `.vbb`-Datei benötigt zur Laufzeit keine Include-Dateien mehr.
+
+## 7. Direktiven
+
+Direktiven müssen am Anfang des Skripts stehen.
+
+### 7.1 #use
+
+`#use` aktiviert optionale Module und Plugins.
+
+Beispiel:
+
+```vbx
+#use json,net,hash
+```
+
+Die angegebenen Namen werden in der `.vbb`-Datei gespeichert.
+
+Permanente Namespaces sind unabhängig von `#use` immer verfügbar.
+
+### 7.2 #requires
+
+`#requires` definiert eine Mindestversion für die Ausführung.
+
+Beispiel:
+
+```vbx
+#requires 1.0.23
+```
+
+Ist die installierte VBX-Version älter als die angegebene Mindestversion, wird die Ausführung abgebrochen.
+
+## 8. Namespaces, Module und Plugins
+
+VBX organisiert Funktionen in Namespaces. Dabei wird zwischen permanent verfügbaren Namespaces und optionalen Modulen unterschieden.
+
+### 8.1 Permanente Namespaces
+
+Diese Namespaces sind immer verfügbar und benötigen kein `#use`.
+
+| Namespace | Beschreibung |
+|---|---|
+| `app.*` | Anwendungsfunktionen |
+| `array.*` | Array-Funktionen |
+| `date.*` | Datums- und Zeitfunktionen |
+| `file.*` | Dateifunktionen |
+| `folder.*` | Verzeichnisfunktionen |
+| `global.*` | Globale Funktionen |
+| `math.*` | Mathematische Funktionen |
+
+### 8.2 Optionale Module
+
+Optionale Module müssen mit `#use` aktiviert werden.
+
+| Namespace | Namespace | Namespace |
+|---|---|---|
+| `ad.*` | `cert.*` | `computer.*` |
+| `convert.*` | `db.*` | `debug.*` |
+| `env.*` | `export.*` | `geo.*` |
+| `git.*` | `hash.*` | `json.*` |
+| `makemkv.*` | `map.*` | `net.*` |
+| `picture.*` | `proc.*` | `reg.*` |
+| `service.*` | `sftp.*` | `smtp.*` |
+| `ssh.*` | `string.*` | `template.*` |
+| `kuma.*` | `websocket.*` | |
+
+Beispiel:
+
+```vbx
+#use json,net,hash
+```
+
+### 8.3 WASM-Plugins
+
+Zusätzlich zu den eingebauten Modulen unterstützt VBX WASM-Plugins.
+
+Plugins werden anhand ihres Namespace gesucht. Standardmäßig liegt das Plugin-Verzeichnis `plugins/` neben der ausführbaren Datei.
+
+Ein Plugin mit dem Namespace `json` wird beispielsweise unter folgendem Pfad gesucht:
+
+```text
+plugins/json.wasm
+```
+
+Das Plugin-Verzeichnis kann über die Umgebungsvariable `VBX_PLUGIN_PATH` festgelegt werden.
+
+### 8.4 Plugin-Verzeichnisse und Cache
+
+| Variable | Beschreibung |
+|---|---|
+| `VBX_PLUGIN_PATH` | Legt das Verzeichnis fest, in dem VBX nach WASM-Plugins sucht. |
+| `VBX_PLUGIN_CACHE` | Legt das Verzeichnis für den Plugin-Cache fest. Der Cache ermöglicht einen schnelleren erneuten Zugriff auf Plugins. |
+
+Ohne `VBX_PLUGIN_PATH` werden Plugins im Verzeichnis `plugins/` neben der ausführbaren Datei gesucht.
+
+### 8.5 Bereitstellung auf dem Zielsystem
+
+Die `#use`-Angaben werden in der `.vbb`-Datei gespeichert.
+
+Eingebaute optionale Module werden dadurch für das Skript freigeschaltet. Externe WASM-Plugins müssen zusätzlich auf dem Zielsystem vorhanden sein.
+
+Eine `.vbb`-Datei enthält die Plugin-Dateien nicht automatisch.
+
+### 8.6 Hilfe zu Namespaces und Modulen
+
+Die allgemeine Übersicht kann mit folgendem Befehl angezeigt werden:
+
+```bash
+vbxc -h
+```
+
+Die Funktionen eines bestimmten Namespaces lassen sich gezielt anzeigen:
+
+```bash
+vbxc help json
+```
+
+Für optionale Module steht außerdem die Modul-Hilfe zur Verfügung:
+
+```bash
+vbxc -modules=json -h
+```
+
+## 9. Analyse- und Entwicklungswerkzeuge
+
+VBXC stellt Werkzeuge bereit, mit denen Skripte und deren interne Verarbeitung untersucht werden können.
+
+| Werkzeug | Zweck |
+|---|---|
+| `-dryrun` | Prüft ein Skript ohne Ausführung |
+| `ast` | Gibt den Syntaxbaum aus |
+| `tokens` | Gibt die erkannten Tokens aus |
+| `dis` | Stellt Bytecode lesbar dar |
+| `help` | Zeigt Funktionen und Namespaces |
+| `-const -h` | Zeigt die verfügbaren Konstanten |
+| `-shell -h` | Zeigt die Shell-Hilfe |
+| `-v` | Zeigt die Versionsinformationen |
+
+Beispiele:
+
+```bash
+vbxc -dryrun script.vb
+vbxc ast script.vb
+vbxc tokens script.vb
+vbxc dis script.vb
+vbxc help json
+```
+
+Diese Werkzeuge dienen der Entwicklung, Fehlersuche und Untersuchung von VBX-Programmen.
+
+## 10. Abgrenzung zu VBXR und VBXD
+
+VBX besteht aus getrennten Komponenten mit unterschiedlichen Aufgaben.
+
+| Komponente | Aufgabe |
+|---|---|
+| **VBXC** | Verarbeitet `.vb`-Quelltext, führt ihn direkt aus und erstellt `.vbb`-Dateien |
+| **VBXR** | Führt kompilierte `.vbb`-Programme aus |
+| **VBXD** | Führt speziell für den Windows-Dienstbetrieb vorgesehene `.vbb`-Programme aus |
+
+Eine mit VBXC erzeugte normale `.vbb`-Datei ist für VBXR vorgesehen.
+
+Dienstprogramme für VBXD verwenden ein eigenes Format beziehungsweise eine eigene Zieldefinition und können nicht mit VBXR gestartet werden.
+
+Die jeweiligen Aufgaben und Schnittstellen sind in den separaten Dokumenten beschrieben:
+
+- [VBXR.md](VBXR.md)
+- [VBXD.md](VBXD.md)

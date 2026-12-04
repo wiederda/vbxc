@@ -104,7 +104,7 @@ func DefaultConfig() Config {
 		API: APIConfig{
 			Enabled:        false,
 			Bind:           "127.0.0.1:8080",
-			AllowedMethods: []string{"GET", "POST", "PUT", "DELETE"},
+			AllowedMethods: []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
 			MaxBodyBytes:   1 << 20,
 		},
 		Timers: TimerConfig{MaxConcurrent: 4},

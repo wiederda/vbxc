@@ -3,6 +3,7 @@
 package logging
 
 import (
+	"errors"
 	"fmt"
 
 	"golang.org/x/sys/windows/registry"
@@ -48,16 +49,39 @@ func (s *winEventSink) Write(level host.Level, id uint32, msg string) error {
 
 func (s *winEventSink) Close() error { return s.log.Close() }
 
-// EnsureEventSource registriert die gemeinsame Ereignisquelle VBX, falls sie
-// noch nicht vorhanden ist. Die Funktion benötigt Administratorrechte und wird
+// EnsureEventSource registriert die gemeinsame Ereignisquelle VBX und richtet
+// ihre Nachrichtendatei ein. Die Funktion benötigt Administratorrechte und wird
 // nur vom Installationsmechanismus aufgerufen, nicht bei jedem Dienststart.
+//
+// Eine vorhandene Quelle wird aktualisiert, damit auch ältere Installationen
+// die VBX-Event-IDs 1000, 1001, 1100-1104 und 1200 korrekt anzeigen.
 func EnsureEventSource() error {
-	if key, err := registry.OpenKey(registry.LOCAL_MACHINE, eventLogAppKey+`\`+EventSource, registry.READ); err == nil {
-		key.Close()
+	msgPath, err := ensureMessageFile()
+	if err != nil {
+		return fmt.Errorf("Ereignis-Nachrichtendatei: %w", err)
+	}
+
+	keyPath := eventLogAppKey + `\` + EventSource
+	key, err := registry.OpenKey(registry.LOCAL_MACHINE, keyPath, registry.SET_VALUE|registry.QUERY_VALUE)
+	if errors.Is(err, registry.ErrNotExist) {
+		if err := eventlog.Install(EventSource, msgPath, false, eventlog.Info|eventlog.Warning|eventlog.Error); err != nil {
+			return fmt.Errorf("Ereignisquelle %q: %w", EventSource, err)
+		}
 		return nil
 	}
-	if err := eventlog.InstallAsEventCreate(EventSource, eventlog.Info|eventlog.Warning|eventlog.Error); err != nil {
+	if err != nil {
 		return fmt.Errorf("Ereignisquelle %q: %w", EventSource, err)
+	}
+	defer key.Close()
+
+	if err := key.SetStringValue("EventMessageFile", msgPath); err != nil {
+		return fmt.Errorf("Ereignisquelle %q: EventMessageFile: %w", EventSource, err)
+	}
+	if err := key.SetDWordValue("TypesSupported", uint32(eventlog.Info|eventlog.Warning|eventlog.Error)); err != nil {
+		return fmt.Errorf("Ereignisquelle %q: TypesSupported: %w", EventSource, err)
+	}
+	if err := key.SetDWordValue("CustomSource", 1); err != nil {
+		return fmt.Errorf("Ereignisquelle %q: CustomSource: %w", EventSource, err)
 	}
 	return nil
 }

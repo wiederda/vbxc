@@ -61,6 +61,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	switch chunk.RuntimeMode() {
+	case bytecode.ModeInteractive:
+		// normale interaktive Ausführung
+	case bytecode.ModeService:
+		fmt.Fprintln(os.Stderr, "Diese .vbb-Datei ist für den Dienstbetrieb kompiliert und kann nur mit vbxd ausgeführt werden.")
+		os.Exit(1)
+	default:
+		fmt.Fprintf(os.Stderr, "Unbekannter VBB-Laufzeitmodus %q; bitte mit vbxc neu erzeugen.\n", chunk.Mode)
+		os.Exit(1)
+	}
 
 	if jitStats {
 		s := fileProg.Stats

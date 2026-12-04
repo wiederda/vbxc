@@ -1,4 +1,7 @@
 /build/
+/beispiele/
+/_old/
+/_neu/
 *.old
 vbmini.code-snippets.json
 windows/*.db
@@ -12,13 +15,12 @@ pic
 *.xml
 builds_count.sh
 build_info.html
-Fehler.txt
 CHANGES.md
 DESIGN.md
 FINAL_REPORT.md
-JIT_ROADMAP.md
-VBX_IDE_Architektur.md
-VBX_Portierung_Rust.md
-T_ROADMAP.md
-CHANGES.md
-FINAL_REPORT.md
+VBX EventLog.md
+VBXD_Entwicklung.md
+VBX API.md
+VBX Log.md
+VBX Timer.md
+Register und API-Erweiterungen.md

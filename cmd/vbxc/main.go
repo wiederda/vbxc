@@ -1,7 +1,9 @@
 // vbxc: Compiler und Entwicklungs-CLI.
 //
 //	vbxc datei.vb                       Skript direkt ausführen
-//	vbxc build windows|linux datei.vb [-o datei.vbb] Maschinencode-Datei schreiben
+//	vbxc build windows|linux datei.vb [-o datei.vbb] [-service|-interactive]
+//	                                    Maschinencode-Datei schreiben; der
+//	                                    Modus wird aus OnStart/OnStop erkannt
 //	vbxc dis    datei.vb|datei.vbb      Datei lesbar ausgeben
 //	vbxc ast    datei.vb                AST mit Zeilennummern
 //	vbxc tokens datei.vb                Tokens mit Zeilennummern
@@ -64,8 +66,10 @@ func die(err error) {
 func usage() {
 	fmt.Fprintln(os.Stderr, `Aufruf:
   vbxc <datei.vb>                                  Skript direkt ausführen
-  vbxc build  windows|linux <datei.vb> [-o <datei.vbb>]
-                                      erzeugt eine Maschinencode-Datei (.vbb)
+  vbxc build  windows|linux <datei.vb> [-o <datei.vbb>] [-service|-interactive]
+                                      erzeugt eine Maschinencode-Datei (.vbb);
+                                      OnStart + OnStop kennzeichnen automatisch ein
+                                      Dienstprogramm, sonst interaktiv
   vbxc -dryrun <datei.vb>             Skript prüfen, ohne es auszuführen
   vbxc -modules=<modul> -h            Hilfe zu einem Modul anzeigen
   vbxc -const -h                      Verfügbare Konstanten anzeigen
@@ -117,8 +121,9 @@ func printHelp(filter string, showConstants bool) {
 			bold, Version, reset, green, standardCount, reset, cyan, additionalCount, reset, magenta, len(builtins), reset)
 		fmt.Println("\n" + bold + "Kurz-Übersicht:" + reset)
 		fmt.Println("  vbxc <quelle.vb>                  Skript direkt ausführen")
-		fmt.Println("  vbxc build windows <quelle.vb> [-o <ziel.vbb>]  Maschinencode für Windows erzeugen")
-		fmt.Println("  vbxc build linux <quelle.vb> [-o <ziel.vbb>]    Maschinencode für Linux erzeugen")
+		fmt.Println("  vbxc build windows <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]  Maschinencode für Windows erzeugen")
+		fmt.Println("  vbxc build linux <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]    Maschinencode für Linux erzeugen")
+		fmt.Println("  OnStart + OnStop kennzeichnen automatisch ein Dienstprogramm (VBXD).")
 		fmt.Println("  vbxc -dryrun <quelle.vb>          Skript prüfen, ohne es auszuführen")
 		fmt.Println("  vbxc -shell -h                    Shell-Shortcuts anzeigen")
 		fmt.Println("  vbxc -h                           Diese Übersicht")
@@ -299,21 +304,71 @@ func loadChunk(path string) (*bytecode.Chunk, *jit.Program) {
 	return compileFile(path), nil
 }
 
+// runtimeModeDuringBuild bestimmt den Laufzeitmodus einer .vbb.
+//
+// Ohne ausdrückliche Angabe gilt ein Programm, das OnStart und OnStop
+// definiert, automatisch als Dienstprogramm. Das entspricht der Pflicht von
+// VBXD: Dienstprogramme müssen beide Prozeduren besitzen, interaktive
+// Programme definieren sie normalerweise nicht. Ein einzelnes OnStart oder
+// OnStop ist mehrdeutig und wird als Fehler gemeldet, damit ein Dienst nicht
+// versehentlich als interaktives Programm gebaut wird.
+func runtimeModeDuringBuild(chunk *bytecode.Chunk, forceService, forceInteractive bool) (string, error) {
+	if forceService && forceInteractive {
+		return "", fmt.Errorf("-service und -interactive dürfen nicht gemeinsam angegeben werden")
+	}
+	hasStart := chunk.HasProc("OnStart")
+	hasStop := chunk.HasProc("OnStop")
+
+	if forceService {
+		if !hasStart || !hasStop {
+			return "", fmt.Errorf("Dienstprogramm: OnStart und OnStop müssen beide definiert sein (OnStart=%t, OnStop=%t)", hasStart, hasStop)
+		}
+		return bytecode.ModeService, nil
+	}
+	if forceInteractive {
+		return bytecode.ModeInteractive, nil
+	}
+	if hasStart && hasStop {
+		return bytecode.ModeService, nil
+	}
+	if hasStart || hasStop {
+		missing := "OnStop"
+		if hasStop {
+			missing = "OnStart"
+		}
+		return "", fmt.Errorf("OnStart und OnStop müssen gemeinsam definiert werden; %s fehlt", missing)
+	}
+	return bytecode.ModeInteractive, nil
+}
+
 func build(args []string) {
-	if len(args) != 2 && len(args) != 4 {
+	serviceMode := false
+	interactiveMode := false
+	rest := make([]string, 0, len(args))
+	for _, a := range args {
+		switch strings.ToLower(strings.TrimSpace(a)) {
+		case "-service", "--service", "/service":
+			serviceMode = true
+		case "-interactive", "--interactive", "/interactive":
+			interactiveMode = true
+		default:
+			rest = append(rest, a)
+		}
+	}
+	if len(rest) != 2 && len(rest) != 4 {
 		usage()
 	}
-	target := strings.ToLower(strings.TrimSpace(args[0]))
-	in := args[1]
+	target := strings.ToLower(strings.TrimSpace(rest[0]))
+	in := rest[1]
 	out := strings.TrimSuffix(in, filepath.Ext(in)) + bytecode.Extension
-	if len(args) == 4 {
-		if args[2] != "-o" || strings.TrimSpace(args[3]) == "" {
+	if len(rest) == 4 {
+		if rest[2] != "-o" || strings.TrimSpace(rest[3]) == "" {
 			usage()
 		}
-		out = args[3]
+		out = rest[3]
 	}
 	if target != "windows" && target != "linux" {
-		die(fmt.Errorf("Ziel-OS %q nicht unterstützt; erwartet: windows oder linux", args[0]))
+		die(fmt.Errorf("Ziel-OS %q nicht unterstützt; erwartet: windows oder linux", rest[0]))
 	}
 	inAbs, err := filepath.Abs(in)
 	if err != nil {
@@ -331,6 +386,14 @@ func build(args []string) {
 		die(fmt.Errorf("Zieldatei darf die Quelldatei nicht überschreiben: %s", in))
 	}
 	chunk := compileFile(in)
+	mode, err := runtimeModeDuringBuild(chunk, serviceMode, interactiveMode)
+	if err != nil {
+		die(fmt.Errorf("%s: %w", in, err))
+	}
+	chunk.Mode = mode
+	if mode == bytecode.ModeService && !serviceMode {
+		fmt.Fprintf(os.Stderr, "Hinweis: %s definiert OnStart und OnStop und wird als Dienstprogramm gebaut (Modus %s).\n", in, bytecode.ModeService)
+	}
 
 	// Nicht-blockierende Plugin-Prüfung: Auf der Build-Maschine fehlende
 	// Plugin-WASM-Dateien sind hier kein Fehler (Build- und
@@ -356,8 +419,8 @@ func build(args []string) {
 	if err := f.Close(); err != nil {
 		die(err)
 	}
-	fmt.Printf("%s: %d Regionen, %d Einstiege, %d Bytes Maschinencode (%d Instruktionen VM-Rückfall) -> %s [%s/amd64]\n",
-		in, stats.Regions, stats.Entries, stats.CodeBytes, stats.Skipped, out, target)
+	fmt.Printf("%s: %d Regionen, %d Einstiege, %d Bytes Maschinencode (%d Instruktionen VM-Rückfall) -> %s [%s/amd64, Modus %s]\n",
+		in, stats.Regions, stats.Entries, stats.CodeBytes, stats.Skipped, out, target, chunk.Mode)
 }
 
 // runScript führt eine .vb-Datei direkt aus – dabei wird nichts auf die

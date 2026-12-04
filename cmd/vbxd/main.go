@@ -43,6 +43,9 @@ Aufruf:
   vbxd service failguard <name>
                           Fehlstartschutz auswerten und ggf. Starttyp auf Manuell setzen
                           (Administrator; unter Windows)
+  vbxd service eventlog
+                          Ereignisquelle VBX registrieren oder reparieren
+                          (Administrator; unter Windows)
   vbxd service run <name> [<konfiguration.json>] (intern: Start durch den Dienstmanager)
 
   vbxd apikey approve <konfiguration.json>
@@ -278,6 +281,15 @@ func cmdService(args []string) error {
 			return err
 		}
 		fmt.Println(message)
+		return nil
+	case "eventlog":
+		if len(pos) != 0 {
+			usage()
+		}
+		if err := logging.EnsureEventSource(); err != nil {
+			return err
+		}
+		fmt.Printf("Ereignisquelle '%s' registriert.\n", logging.EventSource)
 		return nil
 	case "status":
 		if len(pos) != 1 {

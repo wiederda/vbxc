@@ -36,15 +36,20 @@ const (
 // ErrShutdownTimeout meldet eine Überschreitung des Beendigungs-Timeouts.
 var ErrShutdownTimeout = errors.New("Beendigungs-Timeout überschritten")
 
-// timerEntry beschreibt einen laufenden Timer.
+// timerEntry beschreibt die Definition eines Timers. Die Definition bleibt
+// auch nach einem Stop erhalten; erst ein neuer Start ersetzt sie.
 type timerEntry struct {
 	name     string
 	interval time.Duration
 	oneShot  bool
 	enabled  atomic.Bool
-	stop     chan struct{}
-	stopOnce sync.Once
 	warned   atomic.Bool
+
+	// stop und running werden ausschließlich unter Runtime.timersMu
+	// verändert. Jeder Start erzeugt einen neuen Kanal, damit eine alte
+	// Auslöse-Schleife nicht versehentlich eine neuere Generation stoppt.
+	stop    chan struct{}
+	running bool
 }
 
 // Runtime führt ein VBX-Programm im Dienstbetrieb aus.
@@ -216,10 +221,10 @@ func (r *Runtime) Continue() error {
 
 // Shutdown beendet den Dienst kontrolliert.
 //
-// Reihenfolge: keine neuen Timer, API stoppen, OnShutdown (beim Herunterfahren
-// des Systems), OnStop, Ressourcen freigeben. Jeder VBX-Aufruf ist durch das
-// Beendigungs-Timeout begrenzt; ein blockierter Aufruf verhindert die
-// Freigabe nicht.
+// Reihenfolge: API stoppen (keine neuen Anfragen mehr), keine neuen Timer,
+// OnShutdown (beim Herunterfahren des Systems), OnStop, Ressourcen freigeben.
+// Jeder VBX-Aufruf ist durch das Beendigungs-Timeout begrenzt; ein blockierter
+// Aufruf verhindert die Freigabe nicht.
 func (r *Runtime) Shutdown(ctx context.Context, reason string) error {
 	if !r.stopping.CompareAndSwap(false, true) {
 		return nil
@@ -236,13 +241,14 @@ func (r *Runtime) Shutdown(ctx context.Context, reason string) error {
 	deadline := time.Now().Add(timeout)
 	r.log.Infof("Beendigung eingeleitet (%s, Timeout %s)", reason, timeout)
 
-	// 1./2. Keine neuen Timer-Auslösungen mehr.
-	r.stopAllTimers()
-
-	// 3. API kontrolliert beenden.
+	// 1./2./3. API kontrolliert beenden; keine neuen HTTP-Anfragen mehr.
 	if err := r.stopAPI(time.Until(deadline)); err != nil {
 		r.log.Warnf("HTTP-API beim Beenden: %v", err)
 	}
+
+	// 4. Keine neuen Timer-Auslösungen mehr; laufende Rückrufe werden
+	// anschließend abgewartet.
+	r.stopAllTimers()
 
 	var firstErr error
 	// OnShutdown nur beim Herunterfahren des Betriebssystems.
@@ -264,7 +270,10 @@ func (r *Runtime) Shutdown(ctx context.Context, reason string) error {
 		}
 	}
 
-	// 5./6. Ressourcen freigeben; das Log schließt der Aufrufer.
+	// 5./6. Timerdefinitionen freigeben und laufende Rückrufe bis zum
+	// verbleibenden Zeitfenster abwarten; das Log schließt der Aufrufer.
+	r.clearTimers()
+	r.waitTimers(time.Until(deadline))
 	r.started.Store(false)
 	host.Set(nil)
 	if r.cancel != nil {
@@ -315,55 +324,147 @@ func (r *Runtime) callLifecycle(name string, timeout time.Duration) error {
 
 // ---------- Timer ----------
 
-// TimerStart startet oder ersetzt einen Timer.
+// TimerStart erstellt einen Timer oder aktualisiert einen vorhandenen. Ein
+// erneuter Start erzeugt keinen zweiten Timer, sondern übernimmt das neue
+// Intervall und aktiviert die Auslösung.
 func (r *Runtime) TimerStart(name string, interval time.Duration, oneShot bool) error {
+	if name == "" {
+		return errors.New("Name darf nicht leer sein")
+	}
 	if interval <= 0 {
 		return errors.New("Intervall muss größer als 0 sein")
 	}
 	if r.stopping.Load() {
 		return errors.New("Dienst wird beendet")
 	}
-	entry := &timerEntry{name: name, interval: interval, oneShot: oneShot, stop: make(chan struct{})}
-	entry.enabled.Store(true)
 
 	r.timersMu.Lock()
-	if old, ok := r.timers[name]; ok {
-		old.stopOnce.Do(func() { close(old.stop) })
+	if r.stopping.Load() {
+		r.timersMu.Unlock()
+		return errors.New("Dienst wird beendet")
 	}
-	r.timers[name] = entry
+	entry, ok := r.timers[name]
+	if !ok {
+		entry = &timerEntry{name: name}
+		r.timers[name] = entry
+	} else {
+		r.stopTimerLocked(entry)
+	}
+	entry.interval = interval
+	entry.oneShot = oneShot
+	r.startTimerLocked(entry)
 	r.timersMu.Unlock()
 
-	r.wg.Add(1)
-	go r.runTimer(entry)
 	r.log.Debugf("Timer '%s' gestartet (Intervall %s, oneShot=%v)", name, interval, oneShot)
 	return nil
 }
 
-// TimerStop stoppt einen Timer und entfernt ihn.
+// TimerStop stoppt einen Timer. Definition und Intervall bleiben erhalten,
+// damit Restart den Timer später wieder aufnehmen kann.
 func (r *Runtime) TimerStop(name string) error {
 	r.timersMu.Lock()
 	entry, ok := r.timers[name]
-	if ok {
-		delete(r.timers, name)
-	}
-	r.timersMu.Unlock()
 	if !ok {
+		r.timersMu.Unlock()
 		return fmt.Errorf("Timer '%s' existiert nicht", name)
 	}
-	entry.stopOnce.Do(func() { close(entry.stop) })
+	r.stopTimerLocked(entry)
+	entry.enabled.Store(false)
+	r.timersMu.Unlock()
+
 	r.log.Debugf("Timer '%s' gestoppt", name)
 	return nil
 }
 
-// TimerSetEnabled aktiviert oder deaktiviert einen Timer.
-func (r *Runtime) TimerSetEnabled(name string, enabled bool) error {
+// TimerStopAll stoppt alle Timer, behält aber ihre Definitionen.
+func (r *Runtime) TimerStopAll() error {
 	r.timersMu.Lock()
-	entry, ok := r.timers[name]
+	for _, entry := range r.timers {
+		r.stopTimerLocked(entry)
+		entry.enabled.Store(false)
+	}
 	r.timersMu.Unlock()
+	return nil
+}
+
+// TimerRestart startet einen Timer mit seinem zuletzt gespeicherten Intervall
+// neu.
+func (r *Runtime) TimerRestart(name string) error {
+	if r.stopping.Load() {
+		return errors.New("Dienst wird beendet")
+	}
+	r.timersMu.Lock()
+	if r.stopping.Load() {
+		r.timersMu.Unlock()
+		return errors.New("Dienst wird beendet")
+	}
+	entry, ok := r.timers[name]
 	if !ok {
+		r.timersMu.Unlock()
 		return fmt.Errorf("Timer '%s' existiert nicht", name)
 	}
-	entry.enabled.Store(enabled)
+	r.stopTimerLocked(entry)
+	r.startTimerLocked(entry)
+	r.timersMu.Unlock()
+	return nil
+}
+
+// TimerSetInterval ändert das Intervall eines Timers. Ein laufender Timer
+// beginnt die Zeitmessung neu; ein gestoppter Timer übernimmt nur den neuen
+// Wert und bleibt gestoppt.
+func (r *Runtime) TimerSetInterval(name string, interval time.Duration) error {
+	if interval <= 0 {
+		return errors.New("Intervall muss größer als 0 sein")
+	}
+	if r.stopping.Load() {
+		return errors.New("Dienst wird beendet")
+	}
+	r.timersMu.Lock()
+	if r.stopping.Load() {
+		r.timersMu.Unlock()
+		return errors.New("Dienst wird beendet")
+	}
+	entry, ok := r.timers[name]
+	if !ok {
+		r.timersMu.Unlock()
+		return fmt.Errorf("Timer '%s' existiert nicht", name)
+	}
+	entry.interval = interval
+	if entry.running {
+		r.stopTimerLocked(entry)
+		r.startTimerLocked(entry)
+	}
+	r.timersMu.Unlock()
+	return nil
+}
+
+// TimerSetEnabled aktiviert oder deaktiviert einen Timer. Ein deaktivierter
+// Timer behält Definition und Intervall.
+func (r *Runtime) TimerSetEnabled(name string, enabled bool) error {
+	if enabled && r.stopping.Load() {
+		return errors.New("Dienst wird beendet")
+	}
+	r.timersMu.Lock()
+	if enabled && r.stopping.Load() {
+		r.timersMu.Unlock()
+		return errors.New("Dienst wird beendet")
+	}
+	entry, ok := r.timers[name]
+	if !ok {
+		r.timersMu.Unlock()
+		return fmt.Errorf("Timer '%s' existiert nicht", name)
+	}
+	if enabled {
+		if !entry.running {
+			r.startTimerLocked(entry)
+		} else {
+			entry.enabled.Store(true)
+		}
+	} else {
+		r.stopTimerLocked(entry)
+		entry.enabled.Store(false)
+	}
+	r.timersMu.Unlock()
 	return nil
 }
 
@@ -375,44 +476,127 @@ func (r *Runtime) TimerExists(name string) bool {
 	return ok
 }
 
-func (r *Runtime) stopAllTimers() {
+// TimerEnabled liefert den Aktivierungsstatus eines Timers.
+func (r *Runtime) TimerEnabled(name string) (bool, error) {
 	r.timersMu.Lock()
-	entries := make([]*timerEntry, 0, len(r.timers))
-	for name, entry := range r.timers {
-		entries = append(entries, entry)
-		delete(r.timers, name)
+	defer r.timersMu.Unlock()
+	entry, ok := r.timers[name]
+	if !ok {
+		return false, fmt.Errorf("Timer '%s' existiert nicht", name)
 	}
-	r.timersMu.Unlock()
-	for _, entry := range entries {
-		entry.stopOnce.Do(func() { close(entry.stop) })
+	return entry.enabled.Load(), nil
+}
+
+// TimerInterval liefert das aktuelle Intervall eines Timers.
+func (r *Runtime) TimerInterval(name string) (time.Duration, error) {
+	r.timersMu.Lock()
+	defer r.timersMu.Unlock()
+	entry, ok := r.timers[name]
+	if !ok {
+		return 0, fmt.Errorf("Timer '%s' existiert nicht", name)
+	}
+	return entry.interval, nil
+}
+
+// startTimerLocked startet eine neue Auslöse-Schleife. Der Aufrufer hält
+// timersMu.
+func (r *Runtime) startTimerLocked(entry *timerEntry) {
+	stop := make(chan struct{})
+	entry.stop = stop
+	entry.running = true
+	entry.enabled.Store(true)
+	entry.warned.Store(false)
+	interval, oneShot := entry.interval, entry.oneShot
+	r.wg.Add(1)
+	go r.runTimer(entry, interval, oneShot, stop)
+}
+
+// stopTimerLocked beendet die aktuelle Auslöse-Schleife. Der Aufrufer hält
+// timersMu.
+func (r *Runtime) stopTimerLocked(entry *timerEntry) {
+	if entry.running {
+		close(entry.stop)
+		entry.running = false
 	}
 }
 
-func (r *Runtime) runTimer(entry *timerEntry) {
+// stopAllTimers beendet alle Timer, behält aber ihre Definitionen. Dadurch
+// können OnStop und timer.StopAll weiterhin auf die Timer zugreifen, ohne dass
+// ein bereits vom Herunterfahren gestoppter Timer als unbekannt gilt.
+func (r *Runtime) stopAllTimers() {
+	r.timersMu.Lock()
+	for _, entry := range r.timers {
+		r.stopTimerLocked(entry)
+		entry.enabled.Store(false)
+	}
+	r.timersMu.Unlock()
+}
+
+// clearTimers entfernt nach dem Lebenszyklus alle Timerdefinitionen.
+func (r *Runtime) clearTimers() {
+	r.timersMu.Lock()
+	for name, entry := range r.timers {
+		r.stopTimerLocked(entry)
+		entry.enabled.Store(false)
+		delete(r.timers, name)
+	}
+	r.timersMu.Unlock()
+}
+
+// waitTimers wartet bis zum angegebenen Zeitfenster auf das Ende aller
+// Timer-Rückrufe. Ein blockierter Rückruf darf das Herunterfahren nicht
+// unbegrenzt aufhalten; in diesem Fall wird eine Warnung protokolliert.
+func (r *Runtime) waitTimers(timeout time.Duration) {
+	if timeout <= 0 {
+		return
+	}
+	done := make(chan struct{})
+	go func() {
+		r.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		r.log.Warnf("Beendigung: Timer-Rückrufe nach %s nicht abgeschlossen", timeout)
+	}
+}
+
+func (r *Runtime) runTimer(entry *timerEntry, interval time.Duration, oneShot bool, stop <-chan struct{}) {
 	defer r.wg.Done()
-	tick := time.NewTicker(entry.interval)
+	tick := time.NewTicker(interval)
 	defer tick.Stop()
 	for {
 		select {
 		case <-r.ctx.Done():
 			return
-		case <-entry.stop:
+		case <-stop:
 			return
 		case <-tick.C:
 			if !entry.enabled.Load() || r.paused.Load() || r.stopping.Load() {
 				continue
 			}
 			r.fireTimer(entry)
-			if entry.oneShot {
-				r.timersMu.Lock()
-				if current, ok := r.timers[entry.name]; ok && current == entry {
-					delete(r.timers, entry.name)
-				}
-				r.timersMu.Unlock()
+			if oneShot {
+				r.markTimerStopped(entry, stop)
 				return
 			}
 		}
 	}
+}
+
+// markTimerStopped beendet einen einmaligen Timer nach seiner Auslösung. Die
+// Definition bleibt für ein späteres Restart erhalten. Eine inzwischen
+// gestartete neue Generation wird nicht verändert.
+func (r *Runtime) markTimerStopped(entry *timerEntry, stop <-chan struct{}) {
+	r.timersMu.Lock()
+	defer r.timersMu.Unlock()
+	current, ok := r.timers[entry.name]
+	if !ok || current != entry || entry.stop != stop {
+		return
+	}
+	entry.enabled.Store(false)
+	entry.running = false
 }
 
 // fireTimer ruft die Ereignisprozedur eines Timers auf. Fehler werden
@@ -487,24 +671,47 @@ func (r *Runtime) stopAPI(timeout time.Duration) error {
 }
 
 // APIRoute registriert einen Endpunkt.
-func (r *Runtime) APIRoute(method, path, handler string) error {
+func (r *Runtime) APIRoute(method, path, handler string, requireAuth bool) error {
 	r.apiMu.Lock()
 	defer r.apiMu.Unlock()
 	if r.api == nil {
 		r.api = r.newAPIServer()
 	}
-	return r.api.Route(method, path, handler)
+	return r.api.Route(method, path, handler, requireAuth)
 }
 
 func (r *Runtime) newAPIServer() *api.Server {
+	// Ein direkt gesetzter Legacy-Schlüssel (api.api_key) aktiviert die
+	// Prüfung ebenfalls, damit eine bestehende Konfiguration nicht
+	// ungeschützt weiterläuft.
+	authEnabled := r.cfg.API.Authentication.Enabled || r.cfg.EffectiveAPIKey() != ""
 	return api.New(api.Config{
 		Bind:           r.cfg.API.Bind,
 		APIKey:         r.cfg.EffectiveAPIKey(),
+		AuthEnabled:    authEnabled,
 		TLSCert:        r.cfg.API.TLSCert,
 		TLSKey:         r.cfg.API.TLSKey,
 		AllowedMethods: r.cfg.API.AllowedMethods,
 		MaxBodyBytes:   r.cfg.API.MaxBodyBytes,
+		AccessCheck:    r.apiAccessAllowed,
 	}, r.log, r.handleAPI)
+}
+
+// apiAccessAllowed ruft die optionale VBX-Funktion OnAccess(ip) auf. Fehlt
+// die Funktion, ist jede IP zugelassen. Ein Fehler in OnAccess gilt als
+// Ablehnung; die Anfrage wird dann mit 403 beantwortet.
+func (r *Runtime) apiAccessAllowed(ip string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.vm == nil || !r.vm.HasProc("OnAccess") {
+		return true
+	}
+	res, err := r.vm.CallProc("OnAccess", []value.Value{value.StrVal(ip)})
+	if err != nil {
+		r.log.Errorf("OnAccess(%s): %v", ip, err)
+		return false
+	}
+	return value.ToBool(res)
 }
 
 // SetAPIResponse merkt eine Antwort für den laufenden API-Aufruf vor.

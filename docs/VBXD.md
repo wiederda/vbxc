@@ -22,15 +22,19 @@ VBXD übernimmt:
 
 ## 2. Dienstprogramm und VBB-Dateien
 
-Ein Dienstprogramm wird beim Kompilieren ausdrücklich für den Dienstbetrieb
-gekennzeichnet:
+Ein Dienstprogramm wird beim Kompilieren für den Dienstbetrieb gekennzeichnet.
+Das geschieht automatisch, sobald das Programm `OnStart` und `OnStop`
+definiert:
 
 ```text
-vbxc build windows MeinDienst.vb -o MeinDienst.vbb -service
-vbxc build linux   MeinDienst.vb -o MeinDienst.vbb -service
+vbxc build windows MeinDienst.vb -o MeinDienst.vbb
+vbxc build linux   MeinDienst.vb -o MeinDienst.vbb
 ```
 
-Ohne `-service` entsteht eine interaktive `.vbb` für VBXR.
+`-service` erzwingt den Dienstmodus ausdrücklich, `-interactive` erzwingt ein
+interaktives Programm für VBXR. Ohne diese Angaben entscheidet VBXC anhand der
+Lebenszyklusprozeduren: beide vorhanden → Dienst, keine vorhanden →
+interaktiv. Ein Programm mit nur einer der beiden Prozeduren wird abgelehnt.
 
 VBXD prüft vor der Ausführung:
 
@@ -59,9 +63,11 @@ ausgeführt und der Start gilt als fehlgeschlagen.
 | `OnContinue` | Optional | Reaktion auf das Fortsetzen des Dienstes |
 
 Der Dienst meldet den Start erst als erfolgreich, wenn `OnStart` ohne Fehler
-zurückgekehrt ist. Beim Beenden werden keine neuen Timer mehr ausgelöst, die
-API wird gestoppt, dann folgen `OnShutdown` (nur beim Systemshutdown) und
-`OnStop`. Alle Aufrufe sind durch `shutdown_timeout` begrenzt.
+zurückgekehrt ist. Beim Beenden wird zuerst die API gestoppt, danach werden
+keine neuen Timer mehr ausgelöst. Es folgen `OnShutdown` (nur beim
+Systemshutdown) und `OnStop`. Laufende Timer-Rückrufe werden anschließend bis
+zum verbleibenden `shutdown_timeout` abgewartet. Alle Aufrufe sind durch
+`shutdown_timeout` begrenzt.
 
 ## 4. Konfiguration
 
@@ -140,6 +146,7 @@ vbxd service install <konfiguration.json> [--exe <pfad>]
 vbxd service uninstall <name> [--purge]
 vbxd service start|stop|status|pause|continue <name>
 vbxd service failguard <name>
+vbxd service eventlog
 vbxd apikey approve <konfiguration.json>
 vbxd apikey status <konfiguration.json>
 ```
@@ -208,7 +215,19 @@ gelesen. Diese Variante bietet nicht denselben Schutz wie DPAPI.
 - Standard-Bind ist `127.0.0.1`.
 - `api.authentication.enabled` aktiviert die Prüfung über `X-API-Key` oder
   `Authorization: Bearer <schlüssel>`.
+- Schreibende Methoden (`POST`, `PUT`, `PATCH`, `DELETE`) benötigen einen
+  gültigen Token. `GET`, `HEAD` und `OPTIONS` sind standardmäßig anonym;
+  einzelne Routen lassen sich mit `api.Route(..., true)` ausdrücklich
+  schützen. Ein mitgesendeter ungültiger Token wird immer mit `401` abgelehnt.
+- Optional kann die VBB `OnAccess(ip)` definieren. VBXD ruft die Funktion für
+  jede eingehende Anfrage auf; `False` oder ein Fehler wird mit `403`
+  abgewiesen. Fehlt die Funktion, gibt es keine zusätzliche IP-Einschränkung.
+  `api.IPMatch` unterstützt dabei einzelne Adressen und CIDR-Netze (IPv4/IPv6).
 - `allowed_methods` begrenzt die erlaubten HTTP-Methoden.
+- Nur ausdrücklich über `api.Route` registrierte Pfade werden bedient; alle
+  anderen Anfragen enden mit `404`.
+- Die API läuft unter dem Konto des VBXD-Dienstes und erweitert dessen
+  Berechtigungen nicht.
 - `tls_cert` und `tls_key` aktivieren HTTPS.
 - `max_body_bytes` begrenzt eingehende Anfragen.
 
@@ -251,6 +270,20 @@ Dienstname steht zusätzlich in jedem Eintrag. Die Quelle wird bei der
 Installation idempotent registriert und beim Deinstallieren des letzten
 VBX-Dienstes entfernt; der laufende Dienst benötigt keine Administratorrechte.
 
+Zur Quelle gehört eine Nachrichtendatei unter
+`%ProgramData%\VBX\vbxmsg-1.dll`. Sie enthält für alle VBX-Event-IDs die
+Formatzeichenkette `%1`, sodass Windows den von VBXD übergebenen Meldungstext
+als Beschreibung anzeigt. Ohne diese Datei würden IDs außerhalb von 1–1000 als
+„Beschreibung nicht gefunden“ erscheinen. Die Datei wird bei der Installation
+erzeugt; eine beschädigte oder veraltete Datei wird ersetzt. Mit
+
+```text
+vbxd service eventlog
+```
+
+lässt sich die Registrierung als Administrator reparieren, ohne einen Dienst
+neu zu installieren.
+
 | Event-ID | Ereignis | Level |
 |---:|---|---|
 | 1000 | `ServiceStarted` | Information |
@@ -286,7 +319,7 @@ API-Schlüssel, Tokens oder Passwörter werden nie protokolliert.
 |---|---|---|
 | Einsatzzweck | Normale Programmausführung | Dienstbetrieb |
 | Betriebssystem | Windows und Linux | Windows (SCM) und Linux (systemd) |
-| Programmdatei | Interaktive `.vbb` | Dienst-`.vbb` (`-service`) |
+| Programmdatei | Interaktive `.vbb` | Dienst-`.vbb` (`-service` oder automatisch über `OnStart`/`OnStop`) |
 | Dienstlebenszyklus | Nein | Ja |
 | `OnStart` | Nicht erforderlich | Verpflichtend |
 | `OnStop` | Nicht erforderlich | Verpflichtend |

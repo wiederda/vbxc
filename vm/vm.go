@@ -52,6 +52,7 @@ type VM struct {
 	callPos bytecode.Pos              // Position des letzten OpCall (für Meldungen)
 	callIn  *bytecode.Chunk
 	modules map[string]bool
+	chunk   *bytecode.Chunk // zuletzt geladener Chunk (für CallProc)
 }
 
 // Maximale Verschachtelung von Function/Sub-Aufrufen. Anders als im
@@ -131,6 +132,7 @@ func (vm *VM) Run(c *bytecode.Chunk) (err error) {
 
 	vm.stack = vm.stack[:0]
 	vm.depth = 0
+	vm.chunk = c
 	vm.funcs = make(map[string]*bytecode.Func)
 	vm.subs = make(map[string]*bytecode.Func)
 	for _, idx := range c.Preregister {
@@ -139,6 +141,61 @@ func (vm *VM) Run(c *bytecode.Chunk) (err error) {
 
 	_, err = vm.exec(c, c.Code, c.Pos, vm.Env, 0)
 	return err
+}
+
+// HasProc meldet, ob nach dem Start eine Function oder ein Sub mit diesem
+// Namen registriert ist. VBXD nutzt das, um optionale Ereignisprozeduren wie
+// OnStart nur dann aufzurufen, wenn sie im Programm vorhanden sind.
+func (vm *VM) HasProc(name string) bool {
+	if vm == nil {
+		return false
+	}
+	if _, ok := vm.funcs[name]; ok {
+		return true
+	}
+	_, ok := vm.subs[name]
+	return ok
+}
+
+// CallProc ruft eine im geladenen Programm registrierte Function oder ein Sub
+// auf. Der Aufruf läuft in der globalen Umgebung; Argumente werden wie bei
+// einem normalen Aufruf übergeben. Ein Fehlerwert der Prozedur wird als Fehler
+// zurückgegeben.
+//
+// CallProc ist nicht nebenläufig sicher: Der Aufrufer muss Aufrufe
+// serialisieren (VBXD tut das über einen Ausführungs-Mutex).
+func (vm *VM) CallProc(name string, args []value.Value) (res value.Value, err error) {
+	if vm == nil || vm.chunk == nil {
+		return value.NilValue, fmt.Errorf("kein Programm geladen")
+	}
+	f, ok := vm.funcs[name]
+	if !ok {
+		f, ok = vm.subs[name]
+	}
+	if !ok {
+		return value.NilValue, fmt.Errorf("Prozedur '%s' nicht gefunden", name)
+	}
+
+	defer func() {
+		vm.stack = vm.stack[:0]
+		vm.depth = 0
+		if r := recover(); r != nil {
+			if se, ok := r.(*ScriptError); ok {
+				err = se
+				return
+			}
+			err = fmt.Errorf("interner Fehler in der VM: %v", r)
+		}
+	}()
+
+	vm.callIn = vm.chunk
+	vm.callPos = bytecode.Pos{}
+	vm.depth = 0
+	res = vm.callUser(vm.chunk, vm.Env, f, args)
+	if res.Kind == value.KindError {
+		return res, fmt.Errorf("%s", res.Str)
+	}
+	return res, nil
 }
 
 func (vm *VM) register(c *bytecode.Chunk, idx int) {
