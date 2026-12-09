@@ -1,20 +1,18 @@
 // vbxd: Laufzeit für VBX-Programme im Dienstbetrieb.
 //
-//	vbxd run <programm.vbb> [--config <datei>] [--name <name>]
 //	vbxd service install <konfiguration.json> [--exe <pfad>]
 //	vbxd service uninstall <name> [--purge]
-//	vbxd service start|stop|status|pause|continue <name>
 //	vbxd service run <name> [<konfiguration.json>] (wird vom Betriebssystem aufgerufen)
+//	vbxd service eventlog (Administrator; unter Windows)
+//	vbxd apikey approve|status <konfiguration.json>
 package main
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strings"
-	"syscall"
 
 	"vbxc/vbxd"
 	"vbxc/vbxd/logging"
@@ -28,34 +26,40 @@ func help() string {
 	return fmt.Sprintf(`vbxd %s — VBX-Dienstruntime
 
 Aufruf:
-  vbxd run <programm.vbb> [--config <datei>] [--name <name>]
-                          [--log-level <stufe>] [--log-file <pfad>] [--console]
-                          Programm im Vordergrund ausführen
-
   vbxd service install <konfiguration.json> [--exe <pfad>]
                           Dienst installieren (Windows: Dienst, Linux: systemd)
   vbxd service uninstall <name> [--purge]
-  vbxd service start <name>
-  vbxd service stop <name>
-  vbxd service status <name>
-  vbxd service pause <name>
-  vbxd service continue <name>
-  vbxd service failguard <name>
-                          Fehlstartschutz auswerten und ggf. Starttyp auf Manuell setzen
-                          (Administrator; unter Windows)
+                          Dienst deinstallieren
   vbxd service eventlog
                           Ereignisquelle VBX registrieren oder reparieren
                           (Administrator; unter Windows)
-  vbxd service run <name> [<konfiguration.json>] (intern: Start durch den Dienstmanager)
 
   vbxd apikey approve <konfiguration.json>
                           einmalige API-Schlüsselinitialisierung freigeben (Administrator)
   vbxd apikey status <konfiguration.json>
                           Initialisierungsstatus der API-Schlüsselablage anzeigen
 
-  vbxd <programm.vbb>       Kurzform für "vbxd run"
+  vbxd service run <name> [<konfiguration.json>]
+                          Dienst im Vordergrund starten (intern: Dienstmanager
+                          oder Container)
+  vbxd service run         wie oben, Konfiguration aus VBXD_CONFIG
+
+Die laufende Dienststeuerung erfolgt über das Betriebssystem:
+  Windows:  sc.exe start|stop|pause|continue|query <name>
+  Linux:    systemctl start|stop|status vbxd-<name>.service
+            (Pause/Continue werden von systemd nicht unterstützt)
+
   vbxd -h | --help | help   diese Hilfe
   vbxd -v | --version       Version
+
+Containerbetrieb (Linux):
+  VBXD_CONFIG  Pfad zur Konfiguration, wenn 'service run' ohne Pfad
+               aufgerufen wird (z. B. /etc/vbxd/config.json)
+  VBXD_HOME    Datenverzeichnis (z. B. /var/lib/vbxd)
+
+Umgebungsvariablen: VBX_FFMPEG, VBX_PLUGIN_PATH und VBX_PLUGIN_CACHE
+werden bei 'service install' aus der aktuellen Umgebung in den Dienst
+übernommen (wie bei VBXR).
 
 Datenverzeichnis: %s (Umgebungsvariable VBXD_HOME hat Vorrang)`,
 		Version, vbxd.Home())
@@ -72,14 +76,9 @@ func die(err error) {
 }
 
 type flags struct {
-	config   string
-	name     string
-	start    string
 	exe      string
-	user     string
 	logLevel string
 	logFile  string
-	console  bool
 	purge    bool
 }
 
@@ -109,22 +108,12 @@ func parseFlags(args []string) ([]string, flags, error) {
 		}
 		var err error
 		switch key {
-		case "config":
-			f.config, err = needValue()
-		case "name":
-			f.name, err = needValue()
-		case "start":
-			f.start, err = needValue()
 		case "exe":
 			f.exe, err = needValue()
-		case "user":
-			f.user, err = needValue()
 		case "log-level":
 			f.logLevel, err = needValue()
 		case "log-file":
 			f.logFile, err = needValue()
-		case "console":
-			f.console = true
 		case "purge":
 			f.purge = true
 		default:
@@ -155,14 +144,14 @@ func main() {
 	var err error
 	switch args[0] {
 	case "run":
-		err = cmdRun(args[1:])
+		err = fmt.Errorf("'vbxd run' ist entfallen; Dienstprogramme werden mit 'vbxd service install' installiert und über den Betriebssystem-Dienstmanager gestartet")
 	case "service":
 		err = cmdService(args[1:])
 	case "apikey":
 		err = cmdAPIKey(args[1:])
 	default:
 		if strings.EqualFold(filepath.Ext(args[0]), ".vbb") {
-			err = cmdRun(args)
+			err = fmt.Errorf("der direkte Programmstart ist entfallen; ein Dienstprogramm wird mit 'vbxd service install' installiert und über den Betriebssystem-Dienstmanager gestartet")
 		} else {
 			fmt.Fprintf(os.Stderr, "unbekannter Befehl: %s\n\n%s\n", args[0], help())
 			os.Exit(2)
@@ -171,54 +160,6 @@ func main() {
 	if err != nil {
 		die(err)
 	}
-}
-
-func cmdRun(args []string) error {
-	pos, f, err := parseFlags(args)
-	if err != nil {
-		return err
-	}
-	if len(pos) != 1 {
-		usage()
-	}
-	program, err := filepath.Abs(pos[0])
-	if err != nil {
-		return err
-	}
-	if !strings.EqualFold(filepath.Ext(program), ".vbb") {
-		return fmt.Errorf("erwartet eine .vbb-Datei: %s", pos[0])
-	}
-
-	cfg, err := baseConfig(f.config)
-	if err != nil {
-		return err
-	}
-	cfg.Program = program
-	if f.name != "" {
-		cfg.Name = f.name
-	}
-	if cfg.Name == "" {
-		cfg.Name = vbxd.ServiceName(program)
-	}
-	if cfg.DisplayName == "" {
-		cfg.DisplayName = cfg.Name
-	}
-	if f.logLevel != "" {
-		cfg.Log.Level = f.logLevel
-	}
-	if f.logFile != "" {
-		cfg.Log.File = f.logFile
-	}
-	if f.console {
-		cfg.Log.Console = true
-	}
-	if err := cfg.Validate(); err != nil {
-		return err
-	}
-
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return vbxd.RunConfig(ctx, cfg)
 }
 
 func cmdService(args []string) error {
@@ -252,36 +193,6 @@ func cmdService(args []string) error {
 			fmt.Printf("Konfiguration '%s' gelöscht.\n", vbxd.ConfigPath(pos[0]))
 		}
 		return nil
-	case "start":
-		if len(pos) != 1 {
-			usage()
-		}
-		return service.Start(pos[0])
-	case "stop":
-		if len(pos) != 1 {
-			usage()
-		}
-		return service.Stop(pos[0])
-	case "pause":
-		if len(pos) != 1 {
-			usage()
-		}
-		return service.Pause(pos[0])
-	case "continue":
-		if len(pos) != 1 {
-			usage()
-		}
-		return service.Continue(pos[0])
-	case "failguard":
-		if len(pos) != 1 {
-			usage()
-		}
-		message, err := service.FailGuard(pos[0])
-		if err != nil {
-			return err
-		}
-		fmt.Println(message)
-		return nil
 	case "eventlog":
 		if len(pos) != 0 {
 			usage()
@@ -291,25 +202,26 @@ func cmdService(args []string) error {
 		}
 		fmt.Printf("Ereignisquelle '%s' registriert.\n", logging.EventSource)
 		return nil
-	case "status":
-		if len(pos) != 1 {
-			usage()
-		}
-		state, err := service.Status(pos[0])
-		if err != nil {
-			return err
-		}
-		fmt.Printf("%s: %s\n", pos[0], state)
-		return nil
+	case "start", "stop", "status", "pause", "continue", "failguard":
+		return fmt.Errorf("'vbxd service %s' ist entfallen; die laufende Dienststeuerung erfolgt über das Betriebssystem (Windows: sc.exe, Linux: systemctl)", action)
 	case "run":
-		if len(pos) < 1 || len(pos) > 2 {
+		// Im Containerbetrieb wird der Pfad über VBXD_CONFIG übergeben;
+		// dann genügt 'vbxd service run' ohne weitere Argumente.
+		if len(pos) > 2 {
 			usage()
+		}
+		name := ""
+		if len(pos) >= 1 {
+			name = pos[0]
 		}
 		configPath := ""
 		if len(pos) == 2 {
 			configPath = pos[1]
 		}
-		return service.Run(pos[0], configPath)
+		if name == "" && configPath == "" && strings.TrimSpace(os.Getenv("VBXD_CONFIG")) == "" {
+			return fmt.Errorf("service run benötigt einen Dienstnamen, einen Konfigurationspfad oder VBXD_CONFIG")
+		}
+		return service.Run(name, configPath)
 	default:
 		return fmt.Errorf("unbekannte service-Aktion %q", action)
 	}
@@ -359,14 +271,6 @@ func cmdAPIKey(args []string) error {
 	}
 }
 
-func baseConfig(path string) (*vbxd.Config, error) {
-	if path == "" {
-		cfg := vbxd.DefaultConfig()
-		return &cfg, nil
-	}
-	return vbxd.LoadConfig(path)
-}
-
 func install(configArg string, f flags) error {
 	configPath, err := filepath.Abs(configArg)
 	if err != nil {
@@ -404,8 +308,20 @@ func install(configArg string, f flags) error {
 	}
 	fmt.Printf("Dienst '%s' installiert.\n  Programm:      %s\n  Konfiguration: %s\n  Starttyp:      %s\n",
 		cfg.Name, cfg.Program, configPath, cfg.Service.StartType)
-	fmt.Printf("Starten mit: vbxd service start %s\n", cfg.Name)
+	if env, err := service.ServiceEnvironment(); err == nil && len(env) > 0 {
+		fmt.Printf("  Umgebung:      %s\n", strings.Join(env, "; "))
+	}
+	fmt.Printf("Starten mit: %s\n", startHint(cfg.Name))
 	return nil
+}
+
+// startHint nennt den betriebssystemüblichen Befehl zum Starten des Dienstes.
+// Die laufende Steuerung erfolgt bewusst nicht über vbxd.
+func startHint(name string) string {
+	if runtime.GOOS == "windows" {
+		return "sc.exe start " + name
+	}
+	return "systemctl start vbxd-" + name + ".service"
 }
 
 func firstNonEmpty(values ...string) string {

@@ -1,6 +1,7 @@
 // vbxc: Compiler und Entwicklungs-CLI.
 //
 //	vbxc datei.vb                       Skript direkt ausführen
+//	vbxc run datei.vb                   Skript direkt ausführen (nur VBXR-kompatibel)
 //	vbxc build windows|linux datei.vb [-o datei.vbb] [-service|-interactive]
 //	                                    Maschinencode-Datei schreiben; der
 //	                                    Modus wird aus OnStart/OnStop erkannt
@@ -66,6 +67,8 @@ func die(err error) {
 func usage() {
 	fmt.Fprintln(os.Stderr, `Aufruf:
   vbxc <datei.vb>                                  Skript direkt ausführen
+  vbxc run <datei.vb>                              Skript direkt ausführen
+                                                   (nur VBXR-kompatible Programme)
   vbxc build  windows|linux <datei.vb> [-o <datei.vbb>] [-service|-interactive]
                                       erzeugt eine Maschinencode-Datei (.vbb);
                                       OnStart + OnStop kennzeichnen automatisch ein
@@ -79,7 +82,10 @@ func usage() {
   vbxc tokens <datei.vb>
   vbxc help [namespace]             Hilfe und Built-ins anzeigen
   vbxc -h [namespace]               Hilfe und Built-ins anzeigen
-  vbxc -v                           Version anzeigen`)
+  vbxc -v                           Version anzeigen
+
+Dienstprogramme (OnStart/OnStop) und Programme mit dem Modul 'api' gehören zu
+VBXD und werden von vbxc nicht direkt ausgeführt.`)
 	os.Exit(2)
 }
 
@@ -121,6 +127,7 @@ func printHelp(filter string, showConstants bool) {
 			bold, Version, reset, green, standardCount, reset, cyan, additionalCount, reset, magenta, len(builtins), reset)
 		fmt.Println("\n" + bold + "Kurz-Übersicht:" + reset)
 		fmt.Println("  vbxc <quelle.vb>                  Skript direkt ausführen")
+		fmt.Println("  vbxc run <quelle.vb>              Skript direkt ausführen (nur VBXR-kompatibel)")
 		fmt.Println("  vbxc build windows <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]  Maschinencode für Windows erzeugen")
 		fmt.Println("  vbxc build linux <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]    Maschinencode für Linux erzeugen")
 		fmt.Println("  OnStart + OnStop kennzeichnen automatisch ein Dienstprogramm (VBXD).")
@@ -246,6 +253,20 @@ func readSource(path string) string {
 	return strings.TrimPrefix(string(data), "\uFEFF")
 }
 
+// checkSourceFile stellt sicher, dass VBXC ausschließlich .vb-Quelldateien
+// verarbeitet. .vbb-Dateien sind kompilierte Programme; sie werden von VBXR
+// beziehungsweise VBXD ausgeführt.
+func checkSourceFile(path string) error {
+	ext := filepath.Ext(path)
+	if strings.EqualFold(ext, ".vb") {
+		return nil
+	}
+	if strings.EqualFold(ext, bytecode.Extension) {
+		return fmt.Errorf("%s: .vbb-Dateien werden von vbxc nicht ausgeführt, sondern mit vbxr gestartet", path)
+	}
+	return fmt.Errorf("%s: vbxc verarbeitet ausschließlich .vb-Quelldateien", path)
+}
+
 func parseOptions(path string, modules *[]string) parser.Options {
 	return parser.Options{
 		File:           filepath.Base(path),
@@ -256,7 +277,65 @@ func parseOptions(path string, modules *[]string) parser.Options {
 	}
 }
 
+// checkDirectRun prüft, ob eine Quelldatei direkt unter VBXR ausgeführt werden
+// darf. Dienstprogramme (OnStart/OnStop) und Programme mit dem VBXD-Modul
+// "api" werden abgelehnt. Syntaxfehler bleiben hier ungemeldet; sie erscheinen
+// bei der Ausführung im gewohnten Format.
+func checkDirectRun(path string) error {
+	var modules []string
+	stmts, err := parser.ParseSource(readSource(path), parseOptions(path, &modules))
+	if err != nil {
+		return nil
+	}
+	if usesModule(modules, "api") {
+		return fmt.Errorf("%s: das Modul 'api' gehört zu VBXD; direkt ausführen lassen sich nur VBXR-kompatible Programme", path)
+	}
+	if usesModule(modules, "timer") {
+		return fmt.Errorf("%s: das Modul 'timer' gehört zu VBXD; direkt ausführen lassen sich nur VBXR-kompatible Programme; es muss im Dienstprogramm (Service-Modus) mit OnStart/OnStop definiert sein.", path)
+	}
+	if start, stop := lifecycleProcs(stmts); start || stop {
+		return fmt.Errorf("%s: OnStart/OnStop kennzeichnen ein Dienstprogramm; bitte mit VBXD testen statt direkt auszuführen", path)
+	}
+	return nil
+}
+
+// usesModule prüft die gesammelten #use-Angaben, auch zusammengefasste wie
+// "web,api".
+func usesModule(modules []string, want string) bool {
+	for _, group := range modules {
+		for _, module := range strings.Split(group, ",") {
+			if strings.EqualFold(strings.Trim(strings.TrimSpace(module), `"'`), want) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// lifecycleProcs meldet, ob OnStart oder OnStop definiert ist. Includes bindet
+// der Parser als MultiStmtNode ein; sie werden deshalb mit durchsucht.
+func lifecycleProcs(stmts []ast.Stmt) (start, stop bool) {
+	for _, stmt := range stmts {
+		switch node := stmt.(type) {
+		case *ast.SubNode:
+			start = start || node.Name == "OnStart"
+			stop = stop || node.Name == "OnStop"
+		case *ast.FuncNode:
+			start = start || node.Name == "OnStart"
+			stop = stop || node.Name == "OnStop"
+		case *ast.MultiStmtNode:
+			s, e := lifecycleProcs(node.Stmts)
+			start = start || s
+			stop = stop || e
+		}
+	}
+	return start, stop
+}
+
 func parseFile(path string) []ast.Stmt {
+	if err := checkSourceFile(path); err != nil {
+		die(err)
+	}
 	var modules []string
 	stmts, err := parser.ParseSource(readSource(path), parseOptions(path, &modules))
 	if err != nil {
@@ -266,6 +345,9 @@ func parseFile(path string) []ast.Stmt {
 }
 
 func compileFile(path string) *bytecode.Chunk {
+	if err := checkSourceFile(path); err != nil {
+		die(err)
+	}
 	var modules []string
 	stmts, err := parser.ParseSource(readSource(path), parseOptions(path, &modules))
 	if err != nil {
@@ -341,6 +423,21 @@ func runtimeModeDuringBuild(chunk *bytecode.Chunk, forceService, forceInteractiv
 	return bytecode.ModeInteractive, nil
 }
 
+// checkBuildModules lehnt Module ab, die zur gewählten Runtime nicht passen.
+// Das Dienst-Modul "api" ist nur unter VBXD verfügbar; interaktive Programme
+// laufen unter VBXR und nutzen für HTTP-Aufrufe net.*.
+func checkBuildModules(mode string, chunk *bytecode.Chunk) error {
+	if mode == bytecode.ModeInteractive {
+		if chunk.UsesModule("api") {
+			return fmt.Errorf("das Modul 'api' ist nur für Dienstprogramme (VBXD) verfügbar; interaktive Programme nutzen für HTTP-Aufrufe net.*")
+		}
+		if chunk.UsesModule("timer") {
+			return fmt.Errorf("Das Modul 'timer' gehört zu VBXD; es kann nur im Dienstprogramm (Service-Modus) verwendet werden. Ohne OnStart/OnStop wird kein Dienstprogramm erzeugt. Bitte mit -service/-interactive oder OnStart/OnStop definieren.")
+		}
+	}
+	return nil
+}
+
 func build(args []string) {
 	serviceMode := false
 	interactiveMode := false
@@ -360,6 +457,10 @@ func build(args []string) {
 	}
 	target := strings.ToLower(strings.TrimSpace(rest[0]))
 	in := rest[1]
+	// VBXC kompiliert ausschließlich VBX-Quelldateien.
+	if err := checkSourceFile(in); err != nil {
+		die(err)
+	}
 	out := strings.TrimSuffix(in, filepath.Ext(in)) + bytecode.Extension
 	if len(rest) == 4 {
 		if rest[2] != "-o" || strings.TrimSpace(rest[3]) == "" {
@@ -394,6 +495,13 @@ func build(args []string) {
 	if mode == bytecode.ModeService && !serviceMode {
 		fmt.Fprintf(os.Stderr, "Hinweis: %s definiert OnStart und OnStop und wird als Dienstprogramm gebaut (Modus %s).\n", in, bytecode.ModeService)
 	}
+	// Das API-Modul gehört zur Dienstruntime VBXD. Interaktive Programme
+	// laufen unter VBXR, das die API nicht bereitstellt; HTTP-Aufrufe
+	// erfolgen dort über net.*. Der Fehler beim Bauen verhindert eine
+	// später nicht startbare VBB-Datei.
+	if err := checkBuildModules(mode, chunk); err != nil {
+		die(fmt.Errorf("%s: %w", in, err))
+	}
 
 	// Nicht-blockierende Plugin-Prüfung: Auf der Build-Maschine fehlende
 	// Plugin-WASM-Dateien sind hier kein Fehler (Build- und
@@ -424,15 +532,19 @@ func build(args []string) {
 }
 
 // runScript führt eine .vb-Datei direkt aus – dabei wird nichts auf die
-// Festplatte geschrieben. Maschinencode-Dateien führt vbxr aus.
+// Festplatte geschrieben. Es laufen nur VBXR-kompatible Programme; Dienste und
+// API-Programme gehören zu VBXD. Maschinencode-Dateien führt vbxr aus.
 func runScript(path string) {
-	if strings.EqualFold(filepath.Ext(path), bytecode.Extension) {
-		die(fmt.Errorf("vbxc führt erzeugte Maschinencode-Dateien nicht aus; bitte mit vbxr starten: %s", path))
-	}
 	if _, err := os.Stat(path); err != nil && filepath.Ext(path) == "" {
 		// Weder vorhanden noch mit Endung: eher ein vertippter Befehl.
 		fmt.Fprintf(os.Stderr, "Unbekannter Befehl: %s\n\n", path)
 		usage()
+	}
+	if err := checkSourceFile(path); err != nil {
+		die(err)
+	}
+	if err := checkDirectRun(path); err != nil {
+		die(err)
 	}
 
 	if err := evaluator.RunFile(path, Version); err != nil {
@@ -552,8 +664,11 @@ func main() {
 		return
 	}
 	if cmd == "run" {
-		fmt.Fprintln(os.Stderr, "Der Befehl 'run' gibt es nicht mehr: vbxc <datei.vb> führt das Skript direkt aus.")
-		usage()
+		if len(os.Args) != 3 {
+			usage()
+		}
+		runScript(os.Args[2])
+		return
 	}
 	args := os.Args[2:]
 
@@ -584,6 +699,9 @@ func main() {
 	case "tokens":
 		if len(args) != 1 {
 			usage()
+		}
+		if err := checkSourceFile(args[0]); err != nil {
+			die(err)
 		}
 		lines, _ := blankDirectives(strings.Split(readSource(args[0]), "\n"))
 		for _, t := range lexer.Tokenize(strings.Join(lines, "\n")) {

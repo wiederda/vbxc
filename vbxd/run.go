@@ -7,16 +7,6 @@ import (
 	"time"
 )
 
-// RunForeground lädt die Konfiguration, startet die Runtime und wartet, bis
-// ctx endet. Anschließend wird der Dienst kontrolliert beendet.
-func RunForeground(ctx context.Context, cfgPath string) error {
-	cfg, err := LoadConfig(cfgPath)
-	if err != nil {
-		return err
-	}
-	return RunConfig(ctx, cfg)
-}
-
 // RunConfig startet die Runtime für eine bereits geladene Konfiguration und
 // wartet, bis ctx endet.
 func RunConfig(ctx context.Context, cfg *Config) error {
@@ -29,7 +19,6 @@ func RunConfig(ctx context.Context, cfg *Config) error {
 	initialized, err := PrepareAPIKey(cfg, log)
 	if err != nil {
 		log.Criticalf("API-Schlüssel: %v", err)
-		log.EventAPIKeyLoadFailed(err)
 		log.EventServiceStartFailed(err)
 		return err
 	}
@@ -40,6 +29,7 @@ func RunConfig(ctx context.Context, cfg *Config) error {
 
 	rt, err := NewRuntime(cfg, log)
 	if err != nil {
+		log.Errorf("Dienststart: %v", err)
 		log.EventServiceStartFailed(err)
 		return err
 	}

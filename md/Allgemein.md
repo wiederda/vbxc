@@ -85,7 +85,10 @@ Relative Pfade, einmaliges Laden, rekursive Includes werden erkannt und Include-
 
 **Optional:** ad.*, api.*, cert.*, computer.*, convert.*, db.*, debug.*, env.*, export.*, geo.*, git.*, json.*, kuma.*, makemkv.*, map.*, net.*, picture.*, proc.*,  reg.*, service.*, sftp.*, smtp.*, ssh.*, string.*, template.*, timer.*, websocket.*, win.*
 
-`timer.*` und `api.*` werden von der Dienstruntime `vbxd` bereitgestellt; ohne Dienst-Host liefern die Serverfunktionen einen Fehlerwert.
+`timer.*` und `api.*` werden von der Dienstruntime `vbxd` bereitgestellt.
+VBXR führt interaktive Programme aus und lehnt Dateien mit `#use api` ab; für
+HTTP-Aufrufe stehen dort die `net.*`-Funktionen bereit. Ohne Dienst-Host liefern
+die Serverfunktionen einen Fehlerwert.
 
 **Plugins:** crypt.*, data.*, doc.*, docker.*, fin.*, ini.*, media.*, pgp.*, pqc.*, qr.*, rand.*, steg.*, tar.*, vault.*, xml.*, yaml.*, zip.*
 

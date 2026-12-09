@@ -6,15 +6,16 @@ VBX ermöglicht die Entwicklung und Ausführung von Skripten sowie die Erstellun
 
 ## Komponenten
 
-VBX besteht aus drei eigenständigen Programmen:
+VBX besteht aus vier eigenständigen Programmen:
 
 | Komponente | Beschreibung |
 |---|---|
 | **VBXC** | Compiler und Entwicklungswerkzeug. Führt VBX-Quellcode aus, prüft Skripte und erzeugt kompilierte VBB-Dateien. |
 | **VBXR** | Runtime zur Ausführung kompilierter VBB-Programme. |
 | **VBXD** | Runtime zur Ausführung von VBB-Programmen als Windows-Dienst. |
+| **VBXW** | Eigenständiger Webserver für HTML-Seiten mit eingebettetem VBX-Code (Modul `web`). |
 
-Die Komponenten haben klar getrennte Aufgaben. Insbesondere werden normale VBB-Programme und Dienst-VBB-Programme von den jeweils dafür vorgesehenen Runtimes ausgeführt.
+Die Komponenten haben klar getrennte Aufgaben. Insbesondere werden normale VBB-Programme und Dienst-VBB-Programme von den jeweils dafür vorgesehenen Runtimes ausgeführt. VBXW ist von VBXD unabhängig und verwendet dessen API-Modul `api` nicht.
 
 ## Features
 
@@ -42,7 +43,11 @@ Ein VBX-Skript direkt ausführen:
 
 ```bash
 vbxc script.vb
+vbxc run script.vb
 ```
+
+Direkt ausgeführt werden nur VBXR-kompatible Programme. Ein Programm mit
+`OnStart`/`OnStop` oder `#use api` gehört zu VBXD und wird von VBXC abgelehnt.
 
 Ein kompiliertes Programm erzeugen:
 
@@ -65,8 +70,48 @@ vbxc build windows MeinDienst.vb
 ```
 
 `-service` erzwingt den Dienstmodus, `-interactive` ein interaktives Programm.
+VBXR stellt das Dienst-Modul `api` nicht bereit; interaktive Programme nutzen
+für HTTP-Aufrufe die `net.*`-Funktionen.
 
 Weitere Informationen: [VBXD – Dienst-Runtime](docs/VBXD.md).
+
+### Webserver
+
+VBXW liefert HTML-Seiten aus und führt darin eingebettete VBX-Codeblöcke aus.
+Die Einstellungen stehen in einer `config.json`:
+
+```json
+{
+  "server": { "root": "./www", "address": "127.0.0.1", "port": 8080 },
+  "logging": { "level": "info" }
+}
+```
+
+```bash
+vbxw
+```
+
+```html
+<h1>Hallo <vbx>web.Write(web.Html(web.Query("name", "Welt")))</vbx></h1>
+```
+
+Das HTML außerhalb der Blöcke bleibt unverändert; jeder `<vbx>`-Block wird
+serverseitig ausgeführt und seine Ausgabe ersetzt den Block. Eine kompilierte
+`.vbb` wird nicht benötigt. Mit `vbxw install` kann VBXW als Windows-Dienst,
+systemd-Unit oder launchd-Daemon eingerichtet werden.
+
+Weitere Informationen: [VBXW - Webserver](docs/VBXW.md) und
+[Web-Modul](md/web.md).
+
+Für den Containerbetrieb liegen `Dockerfile` und `compose.yaml` bereit. Das
+Image setzt `VBXW_CONTAINER=1`; die Konfiguration erfolgt über
+`VBXW_*`-Umgebungsvariablen in Compose statt über eine `config.json`.
+
+VBXD wird getrennt davon mit `Dockerfile.vbxd` und `compose.vbxd.yaml`
+betrieben. Er verwendet weiterhin die vorhandene `config.json`;
+`VBXD_CONFIG` und `VBXD_HOME` legen nur Konfigurations- und Datenpfad fest.
+Ein Beispiel steht unter `deploy/vbxd/`, die technische Beschreibung
+in [VBXD - Dienst](docs/VBXD.md), Abschnitt 5.1.
 
 ## Dokumentation
 
@@ -75,6 +120,8 @@ Die technische Dokumentation ist in separate Dokumente aufgeteilt:
 - [VBXC – Compiler](docs/VBXC.md)
 - [VBXR – Runtime](docs/VBXR.md)
 - [VBXD – Windows-Dienst](docs/VBXD.md)
+- [VBXW – Webserver](docs/VBXW.md)
+- [Web-Modul](md/web.md)
 
 ## Modul-System
 

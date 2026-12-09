@@ -1,0 +1,196 @@
+package configfile
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// writeConfig legt eine Konfigurationsdatei im temporären Verzeichnis an und
+// liefert ein vorhandenes Dokumentenverzeichnis dazu.
+func writeConfig(t *testing.T, content string) (dir, path string) {
+	t.Helper()
+	dir = t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "www"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	path = filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return dir, path
+}
+
+func TestLoadDefaults(t *testing.T) {
+	dir, path := writeConfig(t, `{}`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.Server.Address != "0.0.0.0" {
+		t.Errorf("address = %q", cfg.Server.Address)
+	}
+	if got, want := cfg.EffectivePort(), 80; got != want {
+		t.Errorf("port = %d, want %d", got, want)
+	}
+	if cfg.Server.Root != filepath.Join(dir, "www") {
+		t.Errorf("root = %q", cfg.Server.Root)
+	}
+	if cfg.SessionTimeout() != 30*time.Minute {
+		t.Errorf("session.timeout = %s", cfg.SessionTimeout())
+	}
+	if cfg.ShutdownTimeout() != 10*time.Second {
+		t.Errorf("shutdown.timeout = %s", cfg.ShutdownTimeout())
+	}
+	if cfg.Request.MaxBody != 1048576 {
+		t.Errorf("request.max_body = %d", cfg.Request.MaxBody)
+	}
+	if cfg.Request.CSRF {
+		t.Error("request.csrf ist standardmäßig aktiv")
+	}
+	if cfg.Level().String() != "INFO" {
+		t.Errorf("level = %s", cfg.Level())
+	}
+}
+
+func TestLoadExplicitValues(t *testing.T) {
+	_, path := writeConfig(t, `{
+  "server": {"root": "www", "address": "127.0.0.1", "port": 8080},
+  "session": {"timeout": "5m"},
+  "request": {"max_body": 2048, "csrf": true},
+  "shutdown": {"timeout": "3s"},
+  "logging": {"level": "debug"}
+}`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.BindAddr() != "127.0.0.1:8080" {
+		t.Errorf("BindAddr = %q", cfg.BindAddr())
+	}
+	if cfg.SessionTimeout() != 5*time.Minute {
+		t.Errorf("session.timeout = %s", cfg.SessionTimeout())
+	}
+	if cfg.ShutdownTimeout() != 3*time.Second {
+		t.Errorf("shutdown.timeout = %s", cfg.ShutdownTimeout())
+	}
+	if cfg.Request.MaxBody != 2048 || !cfg.Request.CSRF {
+		t.Errorf("request = %+v", cfg.Request)
+	}
+	if cfg.Level().String() != "DEBUG" {
+		t.Errorf("level = %s", cfg.Level())
+	}
+}
+
+func TestEffectivePortUsesTLS(t *testing.T) {
+	cfg := Default()
+	if got := cfg.EffectivePort(); got != 80 {
+		t.Errorf("HTTP-Port = %d", got)
+	}
+	cfg.Server.TLS.Enabled = true
+	if got := cfg.EffectivePort(); got != 443 {
+		t.Errorf("HTTPS-Port = %d", got)
+	}
+	cfg.Server.Port = 8443
+	if got := cfg.EffectivePort(); got != 8443 {
+		t.Errorf("ausdrücklicher Port = %d", got)
+	}
+}
+
+func TestLoadRejectsUnknownField(t *testing.T) {
+	_, path := writeConfig(t, `{"server": {"unbekannt": true}}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("unbekanntes Feld wurde akzeptiert")
+	}
+}
+
+func TestLoadRejectsTrailingData(t *testing.T) {
+	_, path := writeConfig(t, `{} {}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("weitere Daten wurden akzeptiert")
+	}
+}
+
+func TestLoadRejectsMissingRoot(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"server": {"root": "fehlt"}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("fehlendes Dokumentenverzeichnis wurde akzeptiert")
+	}
+}
+
+func TestLoadRejectsIncompleteTLS(t *testing.T) {
+	_, path := writeConfig(t, `{"server": {"tls": {"enabled": true, "cert": "cert.pem"}}}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("unvollständiges TLS wurde akzeptiert")
+	}
+}
+
+func TestLoadRejectsDisabledTLSWithFiles(t *testing.T) {
+	_, path := writeConfig(t, `{"server": {"tls": {"enabled": false, "cert": "cert.pem", "key": "key.pem"}}}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("deaktiviertes TLS mit Dateien wurde akzeptiert")
+	}
+}
+
+func TestLoadRejectsInvalidTLSFiles(t *testing.T) {
+	dir, path := writeConfig(t, `{"server": {"tls": {"enabled": true, "cert": "cert.pem", "key": "key.pem"}}}`)
+	for _, name := range []string{"cert.pem", "key.pem"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("kein PEM"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("fehlerhafte TLS-Dateien wurden akzeptiert")
+	}
+	if !strings.Contains(err.Error(), "server.tls") {
+		t.Errorf("Fehlermeldung = %v", err)
+	}
+}
+
+func TestLoadRejectsInvalidAddress(t *testing.T) {
+	_, path := writeConfig(t, `{"server": {"address": "keine ip!"}}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("ungültige Adresse wurde akzeptiert")
+	}
+}
+
+func TestLoadRejectsInvalidPort(t *testing.T) {
+	_, path := writeConfig(t, `{"server": {"port": 70000}}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("ungültiger Port wurde akzeptiert")
+	}
+}
+
+func TestLoadRejectsInvalidDuration(t *testing.T) {
+	_, path := writeConfig(t, `{"session": {"timeout": "bald"}}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("ungültige Dauer wurde akzeptiert")
+	}
+}
+
+func TestLoadRejectsInvalidLevel(t *testing.T) {
+	_, path := writeConfig(t, `{"logging": {"level": "laut"}}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("ungültige Protokollierungsstufe wurde akzeptiert")
+	}
+}
+
+func TestLoadRejectsInvalidBodyLimit(t *testing.T) {
+	_, path := writeConfig(t, `{"request": {"max_body": 0}}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("ungültige Größenbegrenzung wurde akzeptiert")
+	}
+}
+
+func TestLoadMissingFile(t *testing.T) {
+	if _, err := Load(filepath.Join(t.TempDir(), "fehlt.json")); err == nil {
+		t.Fatal("fehlende Datei wurde akzeptiert")
+	}
+}

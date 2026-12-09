@@ -168,7 +168,7 @@ End Sub
 
 // TestShutdownRetainsTimersForOnStop stellt sicher, dass OnStop die bereits
 // vom Herunterfahren gestoppten Timer weiterhin ansprechen kann. Andernfalls
-// erzeugt ein timer.Stop in OnStop eine Warnung (Event-ID 1200).
+// erzeugt ein timer.Stop in OnStop einen Fehler im Datei-Log.
 func TestShutdownRetainsTimersForOnStop(t *testing.T) {
 	out := filepath.ToSlash(filepath.Join(t.TempDir(), "events.txt"))
 	src := fmt.Sprintf(`

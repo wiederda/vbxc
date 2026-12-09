@@ -17,4 +17,4 @@ func Stop(string) error                                  { return errUnsupported
 func Pause(string) error                                 { return errUnsupported }
 func Continue(string) error                              { return errUnsupported }
 func Status(string) (string, error)                      { return "", errUnsupported }
-func Run(string) error                                   { return errUnsupported }
+func Run(string, string) error                           { return errUnsupported }

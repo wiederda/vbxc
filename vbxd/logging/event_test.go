@@ -2,6 +2,8 @@ package logging
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -45,6 +47,8 @@ func TestEventIDsStable(t *testing.T) {
 		{"ApiStartFailed", EventAPIStartFailed, 1102},
 		{"ApiKeyLoadFailed", EventAPIKeyLoadFailed, 1103},
 		{"ServiceUnexpectedStop", EventServiceUnexpectedStop, 1104},
+		{"ServiceStopFailed", EventServiceStopFailed, 1105},
+		{"SecurityOperationFailed", EventSecurityOperationFailed, 1106},
 		{"ServiceWarning", EventServiceWarning, 1200},
 	}
 	for _, c := range cases {
@@ -117,12 +121,62 @@ func TestLogfDoesNotWriteEventLog(t *testing.T) {
 		t.Fatalf("normale Meldung wurde in das EventLog geschrieben: %v", sink.writes)
 	}
 
-	l.EventServiceStarted()
+	l.EventServiceStartFailed(errors.New("Port belegt"))
 	if len(sink.writes) != 1 {
 		t.Fatalf("EventLog-Eintrag fehlt: %v", sink.writes)
 	}
-	if sink.ids[0] != EventServiceStarted || sink.levels[0] != host.LevelInfo {
+	if sink.ids[0] != EventServiceStartFailed || sink.levels[0] != host.LevelError {
 		t.Fatalf("falsche ID oder Stufe: id=%d level=%v", sink.ids[0], sink.levels[0])
+	}
+}
+
+// TestEventDoesNotDuplicateInFileLog prüft die Kanaltrennung: Ein
+// Ereignisprotokoll-Eintrag erscheint nicht zusätzlich als Zeile im Datei-Log.
+// Die Detailausgabe erfolgt dort ausdrücklich über Logf.
+func TestEventDoesNotDuplicateInFileLog(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "event.log")
+	l, err := New(Options{Level: "debug", File: path})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.events = &recordingSink{}
+
+	l.EventServiceStartFailed(errors.New("Port belegt"))
+	l.Infof("Detail: Startfehler")
+	if err := l.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	if strings.Contains(text, "konnte nicht gestartet werden") {
+		t.Errorf("Ereignis wurde doppelt in die Logdatei geschrieben:\n%s", text)
+	}
+	if !strings.Contains(text, "Detail: Startfehler") {
+		t.Errorf("Detailmeldung fehlt im Datei-Log:\n%s", text)
+	}
+}
+
+// TestOnlyErrorsReachEventLog stellt sicher, dass Erfolgs- und Warnmeldungen
+// nicht im Anwendungsprotokoll erscheinen.
+func TestOnlyErrorsReachEventLog(t *testing.T) {
+	l := &Logger{level: host.LevelInfo, service: "DemoDienst"}
+	sink := &recordingSink{}
+	l.events = sink
+
+	l.Event(Event{ID: EventServiceStarted, Name: "ServiceStarted", Level: host.LevelInfo, Message: "gestartet"})
+	l.Event(Event{ID: EventServiceStopped, Name: "ServiceStopped", Level: host.LevelInfo, Message: "beendet"})
+	l.Event(Event{ID: EventServiceWarning, Name: "ServiceWarning", Level: host.LevelWarning, Message: "warnung"})
+	if len(sink.writes) != 0 {
+		t.Fatalf("Nicht-Fehler wurden ins EventLog geschrieben: %v", sink.writes)
+	}
+
+	l.EventServiceStopFailed(errors.New("OnStop fehlgeschlagen"))
+	if len(sink.writes) != 1 || sink.ids[0] != EventServiceStopFailed || sink.levels[0] != host.LevelError {
+		t.Fatalf("Fehlerereignis fehlt oder ist falsch: ids=%v levels=%v", sink.ids, sink.levels)
 	}
 }
 
@@ -131,7 +185,7 @@ func TestEventWriteFailureDisablesSink(t *testing.T) {
 	sink := &recordingSink{err: errors.New("Quelle fehlt")}
 	l.events = sink
 
-	l.EventServiceStarted()
+	l.EventServiceStartFailed(errors.New("Startfehler"))
 	if l.events != nil {
 		t.Fatal("fehlerhafte EventLog-Senke wurde nicht deaktiviert")
 	}
@@ -140,7 +194,7 @@ func TestEventWriteFailureDisablesSink(t *testing.T) {
 	}
 
 	// Weitere Ereignisse dürfen keinen neuen Schreibversuch auslösen.
-	l.EventServiceStopped()
+	l.EventServiceStopFailed(errors.New("Stoppfehler"))
 	if len(sink.writes) != 0 {
 		t.Fatalf("nach dem Fehler wurde erneut geschrieben: %v", sink.writes)
 	}

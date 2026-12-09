@@ -85,6 +85,9 @@ func initServiceFunctions() {
 			return valpkg.Value{Str: "error: missing service name", Kind: valpkg.KindStr}
 		}
 		name := args[0].Str
+		if errVal, ok := checkServicePermission("restart", name); !ok {
+			return errVal
+		}
 		if runtime.GOOS != "linux" {
 			return valpkg.Value{Str: "error: restart not supported on macOS", Kind: valpkg.KindStr}
 		}
@@ -135,6 +138,9 @@ func initServiceFunctions() {
 			return valpkg.Value{Str: "error: missing service name", Kind: valpkg.KindStr}
 		}
 		name := args[0].Str
+		if errVal, ok := checkServicePermission("start", name); !ok {
+			return errVal
+		}
 		if runtime.GOOS != "linux" {
 			return valpkg.Value{Str: "error: start not supported on macOS", Kind: valpkg.KindStr}
 		}
@@ -153,6 +159,9 @@ func initServiceFunctions() {
 			return valpkg.Value{Str: "error: missing service name", Kind: valpkg.KindStr}
 		}
 		name := args[0].Str
+		if errVal, ok := checkServicePermission("stop", name); !ok {
+			return errVal
+		}
 		if runtime.GOOS != "linux" {
 			return valpkg.Value{Str: "error: stop not supported on macOS", Kind: valpkg.KindStr}
 		}

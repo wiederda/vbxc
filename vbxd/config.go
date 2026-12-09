@@ -49,14 +49,37 @@ type LogConfig struct {
 
 // APIConfig konfiguriert den HTTP-Server.
 type APIConfig struct {
-	Enabled        bool       `json:"enabled"`
-	Bind           string     `json:"bind"`
-	APIKey         string     `json:"api_key,omitempty"` // ältere, direkte Schlüsselangabe
-	TLSCert        string     `json:"tls_cert,omitempty"`
-	TLSKey         string     `json:"tls_key,omitempty"`
-	AllowedMethods []string   `json:"allowed_methods,omitempty"`
-	MaxBodyBytes   int        `json:"max_body_bytes,omitempty"`
-	Authentication AuthConfig `json:"authentication"`
+	Enabled        bool           `json:"enabled"`
+	Bind           string         `json:"bind"`
+	APIKey         string         `json:"api_key,omitempty"` // ältere, direkte Schlüsselangabe
+	TLSCert        string         `json:"tls_cert,omitempty"`
+	TLSKey         string         `json:"tls_key,omitempty"`
+	AllowedMethods []string       `json:"allowed_methods,omitempty"`
+	MaxBodyBytes   int            `json:"max_body_bytes,omitempty"`
+	Authentication AuthConfig     `json:"authentication"`
+	Permissions    APIPermissions `json:"permissions"`
+}
+
+// APIPermissions steuert, welche Aktionen über die HTTP-API und über
+// sicherheitsrelevante Runtime-Funktionen ausgeführt werden dürfen. Die Werte
+// stammen ausschließlich aus der Dienstkonfiguration; eine VBB kann sie nicht
+// erweitern. Nicht ausdrücklich freigegebene Aktionen sind verboten.
+type APIPermissions struct {
+	// Read erlaubt GET- und HEAD-Anfragen. Der Standard ist true, damit
+	// bestehende lesende Routen unverändert funktionieren.
+	Read bool `json:"read"`
+
+	Services ServiceControlPermissions `json:"services"`
+}
+
+// ServiceControlPermissions schaltet die Dienststeuerung frei und begrenzt sie
+// auf ausdrücklich genannte Dienstnamen. Ist Enabled false, sind alle
+// Steuerungsaktionen gesperrt. Leere Listen erlauben nichts.
+type ServiceControlPermissions struct {
+	Enabled bool     `json:"enabled"`
+	Start   []string `json:"start,omitempty"`
+	Stop    []string `json:"stop,omitempty"`
+	Restart []string `json:"restart,omitempty"`
 }
 
 // AuthConfig konfiguriert die API-Authentifizierung.
@@ -80,10 +103,10 @@ type ServiceConfig struct {
 
 // TimerConfig konfiguriert die Ereignisausführung.
 type TimerConfig struct {
-	// MaxConcurrent begrenzt die Zahl gleichzeitig laufender Ereignisaufgaben.
-	// Die erste Ausbaustufe führt VM-Aufrufe serialisiert aus; der Wert wird
-	// deshalb derzeit nur validiert und für spätere Ausführungskontexte
-	// gespeichert.
+	// MaxConcurrent begrenzt die Zahl gleichzeitig aktiver Timer-Rückrufe.
+	// Ein Rückruf belegt einen Platz, bis er zurückkehrt, auch während eines
+	// blockierenden Builtins. Bei Erreichen des Limits wartet der nächste
+	// Timer, bis ein Platz frei wird.
 	MaxConcurrent int `json:"max_concurrent,omitempty"`
 }
 
@@ -106,6 +129,9 @@ func DefaultConfig() Config {
 			Bind:           "127.0.0.1:8080",
 			AllowedMethods: []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
 			MaxBodyBytes:   1 << 20,
+			// Lesen bleibt standardmäßig erlaubt; die Dienststeuerung ist
+			// bewusst gesperrt, bis sie ausdrücklich freigegeben wird.
+			Permissions: APIPermissions{Read: true},
 		},
 		Timers: TimerConfig{MaxConcurrent: 4},
 	}
@@ -273,6 +299,23 @@ func (c *Config) Validate() error {
 		case "GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS", "PATCH":
 		default:
 			return fmt.Errorf("api.allowed_methods: unbekannte Methode %q", m)
+		}
+	}
+	for _, group := range []struct {
+		name string
+		list []string
+	}{
+		{"start", c.API.Permissions.Services.Start},
+		{"stop", c.API.Permissions.Services.Stop},
+		{"restart", c.API.Permissions.Services.Restart},
+	} {
+		for _, svc := range group.list {
+			if strings.TrimSpace(svc) == "" {
+				return fmt.Errorf("api.permissions.services.%s: leerer Dienstname", group.name)
+			}
+			if strings.ContainsAny(svc, "\r\n") {
+				return fmt.Errorf("api.permissions.services.%s: Dienstname darf keine Zeilenumbrüche enthalten", group.name)
+			}
 		}
 	}
 	if (c.API.TLSCert == "") != (c.API.TLSKey == "") {

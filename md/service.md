@@ -4,6 +4,13 @@ Dient zur Verwaltung von Windows-Diensten: Auflisten, Starten, Stoppen, Installi
 **Plattform: Ausschließlich Windows.**
 Alle Funktionen unterstützen optionale Remote-Verwaltung über den `server`-Parameter.
 
+Im VBXD-Dienstbetrieb sind `service.Start`, `service.Stop` und `service.Restart`
+nur erlaubt, wenn die Dienstkonfiguration die Aktion für den betreffenden Dienst
+freigibt (`api.permissions.services`). Die Prüfung gilt auch für direkte Aufrufe
+aus der VBB, nicht nur für HTTP-Handler. Ohne VBXD-Host (etwa unter VBXR)
+entfällt sie. `service.SetStartType`, `service.Install` und `service.Delete`
+sind nicht Teil dieses Berechtigungsmodells.
+
 ---
 
 ## service.List([server, showDisplayNames])

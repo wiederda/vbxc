@@ -54,7 +54,7 @@ func (s *winEventSink) Close() error { return s.log.Close() }
 // nur vom Installationsmechanismus aufgerufen, nicht bei jedem Dienststart.
 //
 // Eine vorhandene Quelle wird aktualisiert, damit auch ältere Installationen
-// die VBX-Event-IDs 1000, 1001, 1100-1104 und 1200 korrekt anzeigen.
+// die VBX-Event-IDs im Bereich 1100-1106 korrekt anzeigen.
 func EnsureEventSource() error {
 	msgPath, err := ensureMessageFile()
 	if err != nil {

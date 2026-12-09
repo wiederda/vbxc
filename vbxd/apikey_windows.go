@@ -305,8 +305,8 @@ func isExcludedServiceAccount(sid *windows.SID) bool {
 }
 
 // verifyServiceAccount vergleicht die Prozess-SID mit dem tatsächlich für den
-// Windows-Dienst konfigurierten Konto. Im Vordergrundbetrieb (kein
-// Windows-Dienst) ist die aktuelle Prozessidentität maßgeblich.
+// Windows-Dienst konfigurierten Konto. Außerhalb eines Windows-Dienstes (etwa
+// in Tests) ist die aktuelle Prozessidentität maßgeblich.
 func verifyServiceAccount(cfg *Config, sid *windows.SID, account string) error {
 	isService, err := svc.IsWindowsService()
 	if err != nil {

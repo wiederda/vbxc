@@ -522,42 +522,6 @@ func init() {
 		_ = chunk
 		return value.BoolVal(true)
 	})
-	reg("Build", "quelle", "Kompiliert eine VBX-Quelldatei in Bytecode", func(a []value.Value) value.Value {
-		if len(a) == 0 {
-			return value.ErrorVal("Pfad fehlt")
-		}
-		source := get(a, 0)
-		chunk, e := compileVBXFile(source)
-		if e != nil {
-			return value.ErrorVal(e.Error())
-		}
-		dest := availableBytecodePath(source)
-		f, e := os.Create(dest)
-		if e != nil {
-			return value.ErrorVal(e.Error())
-		}
-		if e = bytecode.Write(f, chunk); e != nil {
-			f.Close()
-			os.Remove(dest)
-			return value.ErrorVal(e.Error())
-		}
-		if e = f.Close(); e != nil {
-			return value.ErrorVal(e.Error())
-		}
-		return value.StrVal("Gespeichert als: " + dest)
-	})
-	reg("IsCompiled", "path", "Prüft, ob eine gültige VBXC-Bytecode-Datei vorliegt", func(a []value.Value) value.Value {
-		if len(a) == 0 || !strings.EqualFold(filepath.Ext(get(a, 0)), bytecode.Extension) {
-			return value.BoolVal(false)
-		}
-		f, e := os.Open(get(a, 0))
-		if e != nil {
-			return value.BoolVal(false)
-		}
-		defer f.Close()
-		_, e = bytecode.Read(f)
-		return value.BoolVal(e == nil)
-	})
 	reg("Unblock", "path", "Entfernt Windows-Zone.Identifier-Markierungen", func(a []value.Value) value.Value {
 		if len(a) == 0 {
 			return value.ErrorVal("file.Unblock(path) benötigt einen Pfad")
@@ -701,19 +665,6 @@ func compileVBXText(source, file, baseDir string) (*bytecode.Chunk, error) {
 	}
 	chunk.Modules = modules
 	return chunk, nil
-}
-func availableBytecodePath(source string) string {
-	base := strings.TrimSuffix(source, filepath.Ext(source))
-	dest := base + bytecode.Extension
-	if _, err := os.Stat(dest); os.IsNotExist(err) {
-		return dest
-	}
-	for i := 1; ; i++ {
-		candidate := fmt.Sprintf("%s_%d%s", base, i, bytecode.Extension)
-		if _, err := os.Stat(candidate); os.IsNotExist(err) {
-			return candidate
-		}
-	}
 }
 func waitScriptWorker(pid int) bool {
 	v, ok := workerProcesses.LoadAndDelete(pid)

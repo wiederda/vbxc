@@ -406,9 +406,11 @@ in der alten Form.
 - `AssignNode{IsDeclaration: false}` ist Zuweisung, `true` ist Dim/Const.
 
 ## Evaluator (direktes Ausführen)
-- `run` ist kein Befehl mehr: `vbxc <datei.vb>` führt direkt aus, `vbxc build`
+- `vbxc <datei.vb>` und `vbxc run <datei.vb>` führen direkt aus, `vbxc build`
   ist der einzige Weg, der `.vbb` schreibt. `.vbb` läuft über die VM, `.vb`
-  über das neue Paket `evaluator`.
+  über das neue Paket `evaluator`. Direkt ausgeführt werden nur VBXR-kompatible
+  Programme; `OnStart`/`OnStop` (Dienst) und `#use api` (VBXD) werden abgelehnt.
+  Andere Endungen als `.vb` verarbeitet VBXC nicht (Ausnahme: `dis` für `.vbb`).
 - `evaluator/` ist 1:1 aus dem Interpreter übernommen (`evaluator.go`,
   `runfile.go`, `debug.go`), angebunden über `evaluator/bridge.go`
   (Aliase/Wrapper nach `ast`, `token`, `value`, `stdlib`).

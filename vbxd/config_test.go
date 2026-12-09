@@ -136,6 +136,72 @@ func TestSpecConfigShape(t *testing.T) {
 	}
 }
 
+func TestAPIPermissionsConfig(t *testing.T) {
+	dir := t.TempDir()
+	program := filepath.Join(dir, "p.vbb")
+	if err := os.WriteFile(program, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ohne permissions-Block bleibt Lesen erlaubt, Steuerung gesperrt.
+	path := filepath.Join(dir, "default.json")
+	if err := os.WriteFile(path, []byte(`{"name":"x","program":"p.vbb"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cfg.API.Permissions.Read {
+		t.Fatal("permissions.read muss standardmäßig true sein")
+	}
+	if cfg.API.Permissions.Services.Enabled {
+		t.Fatal("Dienststeuerung muss standardmäßig gesperrt sein")
+	}
+
+	// Ausdrückliche Werte werden übernommen.
+	path = filepath.Join(dir, "custom.json")
+	content := `{
+  "name": "x",
+  "program": "p.vbb",
+  "api": {
+    "permissions": {
+      "read": false,
+      "services": {
+        "enabled": true,
+        "start": ["Spooler"],
+        "stop": ["Spooler", "W32Time"],
+        "restart": []
+      }
+    }
+  }
+}`
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.API.Permissions.Read {
+		t.Fatal("permissions.read wurde nicht übernommen")
+	}
+	svc := cfg.API.Permissions.Services
+	if !svc.Enabled || len(svc.Start) != 1 || svc.Start[0] != "Spooler" || len(svc.Stop) != 2 {
+		t.Fatalf("services: %+v", svc)
+	}
+
+	// Leere Dienstnamen werden abgelehnt.
+	cfg.API.Permissions.Services.Start = []string{"  "}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("leerer Dienstname akzeptiert")
+	}
+	cfg.API.Permissions.Services.Start = []string{"Spooler\nW32Time"}
+	if err := cfg.Validate(); err == nil {
+		t.Fatal("Dienstname mit Zeilenumbruch akzeptiert")
+	}
+}
+
 func TestServiceName(t *testing.T) {
 	cases := map[string]string{
 		"C:\\Pfad\\Mein Dienst.vbb": "Mein_Dienst",

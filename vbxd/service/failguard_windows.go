@@ -23,6 +23,7 @@ type failGuardLogger interface {
 	Warnf(string, ...any)
 	Errorf(string, ...any)
 	Criticalf(string, ...any)
+	EventSecurityOperationFailed(error)
 }
 
 func failGuardKey(name string) (registry.Key, error) {
@@ -97,6 +98,7 @@ func markStartFailure(name string, log failGuardLogger) {
 	if err != nil {
 		if log != nil {
 			log.Errorf("Starttyp des Dienstes konnte nicht geprüft werden: %v", err)
+			log.EventSecurityOperationFailed(err)
 		}
 		return
 	}
@@ -112,6 +114,7 @@ func markStartFailure(name string, log failGuardLogger) {
 				"Dienst '%s' konnte nach %d Fehlstarts nicht auf Manuell gesetzt werden: %v. Ein Administrator muss den Starttyp in der Windows-Dienstverwaltung ändern.",
 				name, n, err,
 			)
+			log.EventSecurityOperationFailed(err)
 		}
 		return
 	}

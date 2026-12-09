@@ -905,27 +905,3 @@ gotify.Send("NAS-Dedup über alle Shares abgeschlossen")
 Worker("orchestrator.vb")   ' aufrufendes Skript bekommt sofort die Kontrolle zurück
 ```
 
----
-
-## Build(quelle)
-- **Konkret:**
-  Verschlüsselt ein `.vb`-Skript mit Magic-Header (`VBC!`) und speichert es als `.vbc`-Datei.
-  Löst `#include`-Direktiven rekursiv auf. Erkennt zirkuläre Abhängigkeiten.
-- **Parameter:**
-  - `quelle`: Pfad zur `.vb`-Quelldatei.
-- **Rückgabe:**
-  `StrVal`
-  Pfad der erzeugten `.vbc`-Datei.
-- **Hinweis:**
-  ⚠️ `.vbc` schützt vor beiläufigem Lesen, ist aber keine kryptografische Geheimhaltung – der Interpreter muss selbst entschlüsseln können, wer gezielt herankommen will, kann das umgehen.
-  Keine Passwörter oder Secrets im Klartext ins Skript schreiben; stattdessen zur Laufzeit über Umgebungsvariablen, Docker Secrets oder Config-File einbinden.
-
----
-
-## IsCompiled(path)
-- **Konkret:**
-  Prüft, ob eine Datei ein gültiges verschlüsseltes `.vbc`-Skript mit Magic-Header ist.
-- **Parameter:**
-  - `path`: Dateipfad.
-- **Rückgabe:**
-  `BoolVal`

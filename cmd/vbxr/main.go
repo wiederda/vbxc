@@ -2,6 +2,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -72,6 +73,14 @@ func main() {
 		os.Exit(1)
 	}
 
+	// VBXR führt interaktive Programme aus und stellt die Dienst-API nicht
+	// bereit. Dienstprogramme gehören zu VBXD; für HTTP-Aufrufe stehen in
+	// interaktiven Programmen die net.*-Funktionen zur Verfügung.
+	if err := checkRuntimeModules(chunk); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
 	if jitStats {
 		s := fileProg.Stats
 		fmt.Fprintf(os.Stderr, "[Maschinencode] %s: %d Regionen, %d Einstiege, %d Bytes Code, %d VM-Rückfälle\n",
@@ -84,6 +93,16 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+}
+
+// checkRuntimeModules lehnt Module ab, die VBXR nicht bereitstellt. Das
+// Dienst-Modul "api" gehört zu VBXD; interaktive Programme nutzen für
+// HTTP-Aufrufe net.*.
+func checkRuntimeModules(chunk *bytecode.Chunk) error {
+	if chunk.UsesModule("api") {
+		return errors.New("Diese .vbb-Datei bindet das Dienst-Modul 'api' ein; VBXR stellt die API nicht bereit, HTTP-Aufrufe erfolgen über net.*, Dienstprogramme werden mit VBXD ausgeführt")
+	}
+	return nil
 }
 
 func load(path string) (*bytecode.Chunk, *jit.Program, error) {

@@ -23,6 +23,9 @@ type callWarning struct {
 // dryRun parses and compiles a source file without evaluating any statements.
 // Plugins are registered so calls provided by #use modules are recognized.
 func dryRun(path string) (int, error) {
+	if err := checkSourceFile(path); err != nil {
+		return 0, err
+	}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return 0, err

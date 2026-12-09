@@ -1,9 +1,8 @@
 # 🌐 api.* – HTTP-Server und HTTP-Client
 
-HTTP-API für VBX-Programme. Die Serverfunktionen gehören zum optionalen Modul
-`api` und werden von der Runtime **VBXD** bereitgestellt; die Clientfunktionen
-sind reine HTTP-Aufrufe und funktionieren überall, wo das Modul eingebunden
-ist.
+HTTP-API für VBX-Programme. Das Modul `api` gehört zur Dienstruntime **VBXD**.
+VBXR führt interaktive Programme aus und stellt das Modul nicht bereit; dort
+stehen für HTTP-Aufrufe die `net.*`-Funktionen zur Verfügung.
 
 ```vbx
 #use api
@@ -201,6 +200,299 @@ und `headers` (Map). Fehler kommen als Fehlerwert zurück. Timeout: 30 Sekunden,
 Antwortgröße maximal 16 MiB.
 
 ---
+
+## Was per API abfragbar ist
+
+Die API erzeugt **keine automatischen Endpunkte**. Abfragbar ist ausschließlich
+das, was eine VBB-Datei über `api.Route` ausdrücklich registriert. Die Route
+legt Methode, Pfad und Handler fest; der Handler entscheidet, welche
+Runtime-Funktion aufgerufen und wie das Ergebnis aufbereitet wird.
+
+```vbx
+#use api,computer,json,map
+
+Sub OnStart()
+    api.Route("GET", "/api/disks", "GetDisks")
+    api.Start()
+End Sub
+
+Sub OnStop()
+    api.Stop()
+End Sub
+
+Function GetDisks(req)
+    Dim result = map.Create()
+    map.Set(result, "disks", computer.Disks())
+    Return api.Response(200, json.ToJSON(result), "application/json")
+End Function
+```
+
+`OnStart` und `OnStop` müssen gemeinsam definiert werden; VBXC baut das
+Programm sonst nicht als Dienstprogramm. Routen werden vor `api.Start()`
+registriert.
+
+Ohne passende Route antwortet der Server mit `404`. Eine Runtime-Funktion wird
+nicht allein dadurch erreichbar, dass sie im Dienst vorhanden ist. Die folgenden
+Tabellen nennen geeignete **lesende** Funktionen und typische Routen; sie sind
+Beispiele, keine eingebauten Endpunkte.
+
+### Anfragedaten
+
+Die Request-Map (siehe [Anfrage-Map](#anfrage-map)) ist die einzige
+Eingabequelle. `query` enthält den rohen Query-String (`name=explorer&limit=20`),
+`params` die bereits aufgelösten Werte aus `{name}`-Platzhaltern. Beide sind
+Zeichenketten und werden vom Handler selbst ausgewertet.
+
+Pfad- und Query-Parameter sind Benutzereingaben und müssen vor der Verwendung
+geprüft werden. Für Laufwerksabfragen beispielsweise nur Laufwerksbuchstaben
+zulassen, nicht beliebige Dateipfade.
+
+### System, Hardware und Betriebssystem
+
+| Funktion | Rückgabe | Typische Route |
+|---|---|---|
+| `computer.Disks()` | Array der Laufwerks- bzw. Mountpoint-Pfade | `/api/disks` |
+| `computer.DiskSpace(path)` | `[Total, Free, Used]` in Bytes | `/api/disk/{drive}` |
+| `computer.CPUCount()` | Anzahl logischer Prozessoren | `/api/system` |
+| `computer.CPUCores()` | Anzahl physischer Kerne | `/api/system` |
+| `computer.Distro()` | Betriebssystem-ID | `/api/system` |
+| `computer.IsAdmin()` | Programm läuft mit Admin-/Root-Rechten | `/api/system` |
+| `computer.USBReady()` | `[Found, Path, Name, FileSystem]` | `/api/usb` |
+| `computer.NeedsReboot()` | Neustart erforderlich | `/api/system` |
+| `Uptime()` / `UptimeString()` | Laufzeit in Sekunden bzw. lesbar | `/api/status` |
+| `SystemMemory()` | `[Total, Available, UsedPercent]` | `/api/system` |
+| `ComputerName()`, `UserName()`, `UserDomain()` | Zeichenketten | `/api/status` |
+| `OS()`, `Arch()` | Betriebssystem und Architektur | `/api/status` |
+| `FormatSize(bytes)` | Lesbare Größenangabe | Hilfsfunktion für Antworten |
+
+### Prozesse – `proc.*`
+
+| Funktion | Rückgabe | Typische Route |
+|---|---|---|
+| `proc.Tasklist()` | Formatierter Text, eine Zeile je Prozess | `/api/processes` |
+| `proc.GetPids()` | Array aller PIDs | `/api/processes` |
+| `proc.GetPidsEx()` | Array von `[PID, Path]` | `/api/processes` |
+| `proc.GetPidsByName(name)` | PIDs mit passendem Namen | `/api/processes?name=...` |
+| `proc.GetPidsByNameEx(name)` | Details zu passenden Prozessen | `/api/processes?name=...` |
+| `proc.GetPidsByPath(path)` | PIDs mit passendem Executable-Pfad | `/api/processes?path=...` |
+| `proc.GetChildPids(pid)` | PIDs der Kindprozesse | `/api/process/{pid}/children` |
+| `proc.PidExists(pid)` | `BoolVal` | `/api/process/{pid}` |
+| `proc.ExistsByName(name)` | `BoolVal` | `/api/processes?name=...` |
+| `proc.ExistsByPath(path)` | `BoolVal` | `/api/processes?path=...` |
+| `proc.IsSystem(pid)` | `BoolVal` | `/api/process/{pid}` |
+| `proc.Info(pid)` | `[Name, Status, Startzeit, Benutzer, PID]` | `/api/process/{pid}` |
+| `proc.CurrentPid()` | PID des Dienstprozesses | `/api/process/self` |
+| `proc.ParentPid([pid])` | Eltern-PID | `/api/process/{pid}` |
+| `proc.Memory(pid [, type])` | Arbeitsspeicher in Bytes | `/api/process/{pid}` |
+| `proc.CPU(pid)` | CPU-Auslastung in Prozent | `/api/process/{pid}` |
+| `proc.GetPriority(pid)` | Priorität | `/api/process/{pid}` |
+| `proc.Uptime(pid)` / `proc.UptimeString(pid)` | Laufzeit | `/api/process/{pid}` |
+| `proc.CountByPath(path [, mode])` | Anzahl passender Prozesse | `/api/processes?path=...` |
+
+`proc.CPU` misst über ein kurzes Intervall und blockiert den Handler entsprechend
+kurz. Für Statusrouten sind die übrigen Funktionen besser geeignet.
+
+### Windows-Dienste – `service.*`
+
+| Funktion | Rückgabe | Typische Route |
+|---|---|---|
+| `service.List([server, showDisplayNames])` | Array der Dienste | `/api/services` |
+| `service.Status(name [, server])` | Status-String des Dienstes | `/api/service/{name}` |
+
+Die Funktionen sind plattformabhängig. Unter Windows greifen sie auf den
+Dienstmanager zu, unter Linux auf systemd, unter macOS auf die Prozessliste.
+Rückgabeform und Status-Strings unterscheiden sich deshalb je nach System.
+
+### Timer – `timer.*`
+
+| Funktion | Rückgabe | Typische Route |
+|---|---|---|
+| `timer.Exists(name)` | Timer ist registriert | `/api/timer/{name}` |
+| `timer.Enabled(name)` | Timer ist aktiv | `/api/timer/{name}` |
+| `timer.Interval(name)` | Intervall in Millisekunden | `/api/timer/{name}` |
+
+Unbekannte Timernamen liefern einen Fehlerwert. Handler müssen ihn mit
+`IsError(...)` prüfen, bevor sie das Ergebnis ausgeben.
+
+### Dateien und Ordner – `file.*` / `folder.*`
+
+| Funktion | Rückgabe | Typische Route |
+|---|---|---|
+| `file.Exists(path)` | `BoolVal` | `/api/file?path=...` |
+| `file.Size(path [, unit])` | Größe in Bytes oder mit Einheit | `/api/file?path=...` |
+| `file.ModTime(path)`, `file.CreateTime(path)`, `file.AccessTime(path)` | Zeitstempel | `/api/file?path=...` |
+| `file.LineCount(path)` | Zeilenanzahl | `/api/file?path=...` |
+| `file.Hash(path [, algo])` | Prüfsumme | `/api/file?path=...` |
+| `file.ProductVersion(path)` | Produktversion | `/api/file?path=...` |
+| `file.Ext(path)`, `file.Name(path)`, `file.Dir(path)` | Pfadbestandteile | `/api/file?path=...` |
+| `folder.Exists(path)` | `BoolVal` | `/api/folder?path=...` |
+| `folder.Size(path [, human])` | Gesamtgröße rekursiv | `/api/folder?path=...` |
+| `folder.Count(path [, ignore])` | Zusammenfassung aus Ordnern, Dateien und Größe | `/api/folder?path=...` |
+| `folder.ModTime(path)`, `folder.CreateTime(path)`, `folder.AccessTime(path)` | Zeitstempel | `/api/folder?path=...` |
+| `folder.GetFiles(path [, pattern, recursive, fullPath])` | Dateiliste | `/api/folder/files?path=...` |
+| `folder.GetSubFolders(path [, ...])` | Unterordnerliste | `/api/folder/dirs?path=...` |
+| `folder.isFolderEmpty(path)` | `BoolVal` | `/api/folder?path=...` |
+| `folder.FindDuplicates(path [, pattern])` | Duplikatgruppen | `/api/folder/duplicates?path=...` |
+
+Datei- und Ordnerabfragen können große Datenmengen liefern oder lange laufen.
+Routen sollten nur freigegebene Basispfade akzeptieren und die Ausgabe
+begrenzen.
+
+### Netzwerk – `net.*`
+
+| Funktion | Rückgabe | Typische Route |
+|---|---|---|
+| `net.LocalIPs()` | Lokale IP-Adressen | `/api/network` |
+| `net.MACs()` | MAC-Adressen | `/api/network` |
+| `net.PublicIP()` | Öffentliche IP | `/api/network` |
+| `net.Resolve(host, type [, dnsServer])` | Auflösung eines Namens | `/api/dns?host=...` |
+| `net.ResolveAll(host)` | Alle Adressen eines Namens | `/api/dns?host=...` |
+| `net.CanResolve(host [, dnsServer])` | `BoolVal` | `/api/dns?host=...` |
+| `net.Status([url])`, `net.LastStatus()` | Letzter HTTP-Status | `/api/network/status` |
+| `net.Available(url)` | Erreichbarkeit einer URL | `/api/network/available?url=...` |
+
+`net.PublicIP`, `net.Status` und `net.Available` führen externe Zugriffe aus und
+können blockieren. Sie sind für häufige Statusabfragen ungeeignet.
+
+### Datenbanken – `db.*`
+
+| Funktion | Rückgabe | Typische Route |
+|---|---|---|
+| `db.Query(alias, sql)` | Array von Zeilen-Arrays | `/api/db/query` |
+| `db.QueryParams(alias, sql, params)` | Wie `db.Query`, mit Parameterbindung | `/api/db/query` |
+| `db.QueryArray(alias, sql)` | Ergebnis als 2D-Array | `/api/db/query` |
+| `db.Count(alias, table [, filter, val])` | Anzahl Datensätze | `/api/db/count` |
+| `db.TableExists(alias, tableName)` | `BoolVal` | `/api/db/table` |
+| `db.ListTables(alias)` | Tabellenliste | `/api/db/tables` |
+| `db.ListColumns(alias, table)` | Spaltenliste | `/api/db/columns` |
+| `db.ListViews(alias)`, `db.ListProcedures(alias)`, `db.ListDatabases(alias)` | Metadaten | `/api/db/meta` |
+| `db.DatabaseName(alias)` | Datenbankname | `/api/db/meta` |
+| `db.GetBlob(alias, table, col, whereCol, whereVal)` | Base64-Inhalt | `/api/db/blob` |
+
+Datenbankabfragen sind nur sinnvoll, wenn der Dienst bereits eine Verbindung
+geöffnet hat. Ergebnisse können vertrauliche Daten enthalten und sollten nicht
+ungeprüft veröffentlicht werden.
+
+### Nicht für lesende GET-Routen
+
+Die folgenden Funktionen verändern Zustand oder starten Aktionen. Sie gehören
+nicht in `GET`-Routen, weil Browser, Proxies und Monitoring-Systeme GET-Anfragen
+wiederholen können:
+
+- `proc.Start`, `proc.Exec*`, `proc.Kill*`
+- `service.Start`, `service.Stop`, `service.Restart`,
+  `service.SetStartType`, `service.Install`, `service.Delete`
+- `timer.Start`, `timer.Stop`, `timer.StopAll`, `timer.Restart`,
+  `timer.SetInterval`, `timer.Enable`, `timer.Disable`, `timer.Delay`
+- `file.Write*`, `file.Delete`, `file.Copy`, `file.Move`, `file.Rename`,
+  `file.Replace*`, `file.Insert*`, `file.UpdateValue`, `file.SecureDelete`
+- `folder.Create`, `folder.Delete`, `folder.Copy`, `folder.Move`,
+  `folder.Rename`, `folder.EmptyFolder`, `folder.SecureDelete`
+- `computer.Reboot`, `computer.Shutdown`, `computer.Mount`,
+  `computer.Unmount`, `computer.Exit`
+- `db.Exec*`, `db.Insert`, `db.ClearTable`, `db.SetBlob`,
+  `db.SyncTable`, `db.Backup`
+- `net.Post*`, `net.Download`, `net.WakeOnLan`
+- `api.Start`, `api.Stop`
+
+### Methoden und Statuscodes
+
+Der Server unterstützt alle in `allowed_methods` freigegebenen Methoden. Die
+Berechtigung richtet sich nach der ausgeführten Aktion, nicht allein nach der
+HTTP-Methode. Der Server behandelt Anfragen wie folgt:
+
+| Situation | Antwort |
+|---|---|
+| Registrierte Route | Handler-Antwort, Standard `200` |
+| `HEAD` auf eine `GET`-Route | Wie `GET`, jedoch ohne Antwortkörper |
+| `OPTIONS` auf eine Route | `204` mit `Allow`-Header |
+| Unbekannter Pfad | `404` |
+| Methode in `allowed_methods` nicht erlaubt | `405` mit `Allow`-Header |
+| Route mit `requireAuth` ohne gültigen Token | `401` mit `WWW-Authenticate` |
+| Abgelehnt durch `OnAccess(ip)` | `403` |
+| Keine Leseberechtigung (`permissions.read: false`) | `403` |
+
+`allowed_methods` ist konfigurierbar und enthält standardmäßig alle sieben
+Methoden. Ist die Authentifizierung aktiviert, verlangen schreibende Methoden
+immer einen gültigen Token; `GET`, `HEAD` und `OPTIONS` bleiben ohne Token
+erlaubt, solange die Route nicht mit `requireAuth` geschützt ist. Ohne
+Authentifizierung wird nicht unterschieden. Schreibende Routen sind nur
+sinnvoll, wenn die zugehörige Aktion über `api.permissions` freigegeben ist.
+
+### Berechtigungen
+
+Authentifizierung und Berechtigung sind getrennt: Ein gültiger Token bestätigt
+nur den Besitz des Schlüssels. Welche Aktionen erlaubt sind, legt ausschließlich
+die Dienstkonfiguration fest; `api.Route` erteilt keine Berechtigung.
+
+```json
+"api": {
+  "permissions": {
+    "read": true,
+    "services": {
+      "enabled": false,
+      "start": [],
+      "stop": [],
+      "restart": []
+    }
+  }
+}
+```
+
+- `permissions.read` (Standard `true`) erlaubt `GET` und `HEAD`. Bei `false`
+  antwortet der Server mit `403`; `OPTIONS` bleibt als Protokollabfrage
+  erlaubt.
+- `permissions.services.enabled` schaltet die Dienststeuerung frei (Standard
+  `false`). `start`, `stop` und `restart` nennen die erlaubten Dienstnamen;
+  leere Listen erlauben nichts. Die Namen werden ohne Beachtung der
+  Groß-/Kleinschreibung verglichen.
+- Die Prüfung greift auch bei direkten Aufrufen von `service.Start`,
+  `service.Stop` und `service.Restart` aus der VBB. Eine ausgetauschte VBB
+  erhält dadurch keine zusätzlichen Rechte.
+- `service.SetStartType`, `service.Install` und `service.Delete` sind nicht
+  Teil dieses Berechtigungsmodells; dafür gelten weiterhin die Windows-Rechte
+  des Dienstkontos.
+
+Die Prüfreihenfolge ist: Route und Methode, Authentifizierung, Berechtigung,
+Handler. Bei fehlender Berechtigung wird der Handler nicht aufgerufen.
+
+### Antwortformat
+
+Die API schreibt kein festes Schema vor. Empfohlen ist eine einheitliche
+JSON-Antwort, die der Handler selbst aufbaut:
+
+```json
+{
+  "status": "ok",
+  "timestamp": "06.12.2026 04:21:38",
+  "data": {}
+}
+```
+
+`api.Response(status, body, contentType)` setzt Statuscode, Body und
+MIME-Type. Bei Fehlern sollten die Statuscodes aus Abschnitt 16 verwendet und
+interne Details nicht ungeprüft nach außen gegeben werden.
+
+### Sicherheitsgrenzen
+
+- Nur ausdrücklich registrierte Pfade sind erreichbar; alles andere endet mit
+  `404`.
+- `GET`-Routen dürfen ausschließlich lesen.
+- `permissions.read: false` sperrt alle lesenden Routen.
+- Dienststeuerung nur über `api.permissions.services` freigeben; die
+  Allowlists gelten auch für direkte `service.*`-Aufrufe.
+- Sensible Routen mit `api.Route(..., True)` schützen und die globale
+  Authentifizierung aktivieren.
+- Zusätzlich kann `OnAccess(ip)` den Zugriff auf Adressen oder CIDR-Netze
+  beschränken.
+- Pfad- und Query-Parameter niemals ungeprüft an Datei-, Prozess- oder
+  Datenbankfunktionen weiterreichen.
+- Keine API-Schlüssel, Passwörter, Umgebungsvariablen oder vertraulichen
+  Konfigurationswerte zurückgeben.
+- Große Prozess-, Dienst- oder Dateilisten filtern, begrenzen oder paginieren,
+  damit Antworten und Laufzeit kontrollierbar bleiben.
+- Blockierende Abfragen (Dateibaumgröße, Netzwerkzugriffe, `proc.CPU`) sparsam
+  einsetzen.
 
 ## Sicherheit
 

@@ -34,12 +34,21 @@ type Config struct {
 	// keine zusätzliche Einschränkung. Die Funktion erhält die IP-Adresse
 	// des Aufrufers ohne Port.
 	AccessCheck func(ip string) bool
+	// ReadAllowed steuert, ob GET- und HEAD-Anfragen ausgeführt werden
+	// dürfen. nil bedeutet: ja (Standard). Die Berechtigung stammt aus der
+	// Dienstkonfiguration und ist von der Authentifizierung unabhängig.
+	ReadAllowed *bool
 }
 
 // Logger ist die minimale Protokollschnittstelle.
 type Logger interface {
 	Logf(level host.Level, format string, args ...any)
 }
+
+// HealthPath ist der eingebaute Status-Endpunkt der Runtime. Er steht
+// unabhängig von Authentifizierung, Zugriffskontrolle und Berechtigungen zur
+// Verfügung und wird von Docker-Healthchecks verwendet.
+const HealthPath = "/healthz"
 
 // Route verbindet eine HTTP-Methode und einen Pfad mit einer VBX-Prozedur.
 type Route struct {
@@ -196,6 +205,14 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "interner Fehler", http.StatusInternalServerError)
 		}
 	}()
+	// Der Health-Endpunkt ist bewusst vor Authentifizierung und
+	// Zugriffskontrolle eingeordnet: Ein Container-Healthcheck soll die
+	// Funktionsfähigkeit des HTTP-Dienstes prüfen, ohne einen API-Schlüssel
+	// zu benötigen. Er liefert keine fachlichen Daten.
+	if r.URL.Path == HealthPath {
+		s.serveHealth(w, r)
+		return
+	}
 	if s.cfg.AccessCheck != nil {
 		ip := clientIP(r.RemoteAddr)
 		if !s.cfg.AccessCheck(ip) {
@@ -234,6 +251,11 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "nicht autorisiert", http.StatusUnauthorized)
 		return
 	}
+	if isReadMethod(r.Method) && !s.readAllowed() {
+		s.log.Logf(host.LevelDebug, "API-Zugriff verweigert: Leseberechtigung fehlt (api.permissions.read)")
+		http.Error(w, "Leseberechtigung fehlt", http.StatusForbidden)
+		return
+	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(s.cfg.MaxBodyBytes)+1))
 	if err != nil {
@@ -269,6 +291,25 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	s.log.Logf(host.LevelDebug, "API %s %s -> %d (%s)", r.Method, r.URL.Path, resp.Status, route.Handler)
 }
 
+// serveHealth beantwortet den eingebauten Status-Endpunkt. Ein laufender
+// HTTP-Server ist der Nachweis, dass die API gestartet wurde und Anfragen
+// annimmt.
+func (s *Server) serveHealth(w http.ResponseWriter, r *http.Request) {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+	default:
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "Methode nicht erlaubt", http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	if r.Method != http.MethodHead {
+		_, _ = io.WriteString(w, "ok\n")
+	}
+}
+
 func (s *Server) methodAllowed(method string) bool {
 	for _, m := range s.cfg.AllowedMethods {
 		if strings.EqualFold(m, method) {
@@ -286,20 +327,25 @@ func (s *Server) allowHeader() string {
 
 // authorized prüft die Authentifizierung nach Methode und Route.
 //
-// Schreibende Methoden benötigen bei aktiver Authentifizierung immer einen
-// gültigen Token. GET, HEAD und OPTIONS sind standardmäßig anonym, können
-// aber pro Route über requireAuth geschützt werden. Ein mitgesendeter Token
-// muss in jedem Fall gültig sein.
+// Ist die globale Authentifizierung aktiviert, verlangen schreibende Methoden
+// immer einen gültigen Token. GET, HEAD und OPTIONS sind standardmäßig anonym,
+// können aber pro Route über requireAuth geschützt werden. Ist die
+// Authentifizierung deaktiviert, bleiben die Routen anonym; ein trotzdem
+// mitgesendeter Token muss in jedem Fall gültig sein und wird niemals als
+// anonyme Anfrage behandelt.
 func (s *Server) authorized(r *http.Request, route Route) bool {
+	token := requestToken(r)
 	if !s.cfg.AuthEnabled {
-		return true
+		if token == "" {
+			return true
+		}
+		return s.cfg.APIKey != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.APIKey)) == 1
 	}
 	if s.cfg.APIKey == "" {
 		// Authentifizierung ist aktiviert, aber kein Schlüssel verfügbar:
 		// Zugriffe werden abgelehnt, statt ungeschützt durchzulaufen.
 		return false
 	}
-	token := requestToken(r)
 	if token != "" {
 		return subtle.ConstantTimeCompare([]byte(token), []byte(s.cfg.APIKey)) == 1
 	}
@@ -308,6 +354,22 @@ func (s *Server) authorized(r *http.Request, route Route) bool {
 	}
 	switch strings.ToUpper(r.Method) {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return true
+	default:
+		return false
+	}
+}
+
+// readAllowed liefert die Leseberechtigung; ohne ausdrückliche Angabe ist
+// Lesen erlaubt.
+func (s *Server) readAllowed() bool {
+	return s.cfg.ReadAllowed == nil || *s.cfg.ReadAllowed
+}
+
+// isReadMethod meldet, ob eine Methode ausschließlich lesend ist.
+func isReadMethod(method string) bool {
+	switch strings.ToUpper(method) {
+	case http.MethodGet, http.MethodHead:
 		return true
 	default:
 		return false

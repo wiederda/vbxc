@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 	"golang.org/x/sys/windows/svc"
 	"golang.org/x/sys/windows/svc/mgr"
 
@@ -24,6 +25,10 @@ func Install(cfg *vbxd.Config, configPath string, opts InstallOptions) error {
 		return err
 	}
 	exe, err := executable(opts)
+	if err != nil {
+		return err
+	}
+	env, err := ServiceEnvironment()
 	if err != nil {
 		return err
 	}
@@ -68,6 +73,16 @@ func Install(cfg *vbxd.Config, configPath string, opts InstallOptions) error {
 	}
 	defer s.Close()
 
+	// Ein Windows-Dienst erbt die Umgebung der Installationsshell nicht.
+	// Die Variablen, die auch VBXR auswertet (Plugins, FFmpeg), werden
+	// deshalb am Dienstschlüssel hinterlegt. Der Dienstmanager übergibt sie
+	// beim Start an den Prozess; bei einem Fehler wird der Dienst wieder
+	// entfernt, damit keine unvollständige Installation zurückbleibt.
+	if err := setServiceEnvironment(cfg.Name, env); err != nil {
+		_ = s.Delete()
+		return err
+	}
+
 	// Ereignisquelle für das Windows-Ereignisprotokoll. Alle VBX-Dienste
 	// verwenden dieselbe Quelle 'VBX'; sie wird zentral und idempotent
 	// registriert. Schlägt die Registrierung fehl, bleibt der Dienst über
@@ -92,6 +107,29 @@ func serviceAccountName(account string) string {
 	default:
 		return strings.TrimSpace(account)
 	}
+}
+
+// setServiceEnvironment hinterlegt die Zuweisungen als Umgebung des Dienstes.
+// Windows speichert sie als REG_MULTI_SZ im Dienstschlüssel und übergibt sie
+// beim Start an den Dienstprozess. Systemweite Variablen bleiben zusätzlich
+// wirksam; bei gleichem Namen hat der Dienstwert Vorrang.
+func setServiceEnvironment(name string, values []string) error {
+	if len(values) == 0 {
+		return nil
+	}
+	key, _, err := registry.CreateKey(
+		registry.LOCAL_MACHINE,
+		`SYSTEM\CurrentControlSet\Services\`+name,
+		registry.SET_VALUE,
+	)
+	if err != nil {
+		return fmt.Errorf("Dienstumgebung: Dienstschlüssel öffnen: %w", err)
+	}
+	defer key.Close()
+	if err := key.SetStringsValue("Environment", values); err != nil {
+		return fmt.Errorf("Dienstumgebung schreiben: %w", err)
+	}
+	return nil
 }
 
 // Uninstall stoppt und entfernt den Dienst.
@@ -321,7 +359,7 @@ func Run(name, configPath string) error {
 		return err
 	}
 	if !isSvc {
-		return errors.New("'service run' muss vom Windows-Dienstmanager gestartet werden; für die Konsole 'vbxd run <programm.vbb>' verwenden")
+		return errors.New("'service run' muss vom Windows-Dienstmanager gestartet werden; Dienstprogramme werden mit 'vbxd service install' installiert und über den Dienstmanager gestartet")
 	}
 	cfg, configPath, err := loadServiceConfig(name, configPath)
 	if err != nil {
@@ -339,7 +377,6 @@ func Run(name, configPath string) error {
 	initialized, err := vbxd.PrepareAPIKey(cfg, log)
 	if err != nil {
 		log.Criticalf("Dienst '%s': API-Schlüssel: %v", name, err)
-		log.EventAPIKeyLoadFailed(err)
 		log.EventServiceStartFailed(err)
 		markStartFailure(name, log)
 		return err

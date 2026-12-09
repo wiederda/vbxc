@@ -31,21 +31,29 @@ func SetVersion(v string) {
 	}
 }
 
-// Feste Event-IDs gemäß VBX EventLog.md. Die IDs sind dauerhaft stabil und
-// dürfen nicht für andere Bedeutungen wiederverwendet werden.
+// Feste Event-IDs. Die IDs sind dauerhaft stabil und dürfen nicht für andere
+// Bedeutungen wiederverwendet werden.
+//
+// In das Windows-Anwendungsprotokoll gelangen ausschließlich Fehler. Die IDs
+// 1000, 1001 und 1200 sind für die früher geschriebenen Erfolgs- und
+// Warnmeldungen reserviert und werden nicht mehr ausgegeben: Den
+// Dienstlebenszyklus protokolliert bereits der Service Control Manager im
+// Systemprotokoll, und Warnungen gehören in das Datei-Log.
 const (
-	EventServiceStarted        uint32 = 1000
-	EventServiceStopped        uint32 = 1001
-	EventServiceStartFailed    uint32 = 1100
-	EventRuntimeFatalError     uint32 = 1101
-	EventAPIStartFailed        uint32 = 1102
-	EventAPIKeyLoadFailed      uint32 = 1103
-	EventServiceUnexpectedStop uint32 = 1104
-	EventServiceWarning        uint32 = 1200
+	EventServiceStarted          uint32 = 1000 // reserviert, wird nicht geschrieben
+	EventServiceStopped          uint32 = 1001 // reserviert, wird nicht geschrieben
+	EventServiceStartFailed      uint32 = 1100
+	EventRuntimeFatalError       uint32 = 1101
+	EventAPIStartFailed          uint32 = 1102
+	EventAPIKeyLoadFailed        uint32 = 1103
+	EventServiceUnexpectedStop   uint32 = 1104
+	EventServiceStopFailed       uint32 = 1105
+	EventSecurityOperationFailed uint32 = 1106
+	EventServiceWarning          uint32 = 1200 // reserviert, wird nicht geschrieben
 )
 
-// Event beschreibt einen EventLog-Eintrag. Nur wichtige Betriebsereignisse
-// werden auf diesem Weg protokolliert; normale Meldungen laufen über Logf.
+// Event beschreibt einen EventLog-Eintrag. Nur Fehlerereignisse werden auf
+// diesem Weg protokolliert; normale Meldungen laufen über Logf.
 type Event struct {
 	ID      uint32
 	Name    string
@@ -158,9 +166,13 @@ func (l *Logger) writeLocked(level host.Level, msg string) {
 	}
 }
 
-// Event schreibt ein wichtiges Betriebsereignis in das normale Log und – wenn
-// konfiguriert – in das Windows-Ereignisprotokoll. Der EventLog-Eintrag wird
-// unabhängig vom normalen Log-Level geschrieben.
+// Event schreibt ein Fehlerereignis in das Windows-Ereignisprotokoll.
+//
+// Erfolgreiche Start- und Beendigungsmeldungen sowie Warnungen sind dort nicht
+// vorgesehen; sie gehören in Datei und Konsole und laufen ausschließlich über
+// Logf. Die eingestellte Log-Stufe beeinflusst das Ereignisprotokoll nicht.
+// Damit Fehler bei deaktiviertem Ereignisprotokoll nicht verloren gehen,
+// protokolliert der Aufrufer die Einzelheiten zusätzlich über Logf.
 func (l *Logger) Event(ev Event) {
 	if l == nil {
 		return
@@ -170,8 +182,7 @@ func (l *Logger) Event(ev Event) {
 	if l.closed {
 		return
 	}
-	l.writeLocked(ev.Level, ev.Message)
-	if l.events == nil {
+	if l.events == nil || !eventLogLevel(ev.Level) {
 		return
 	}
 	if err := l.events.Write(ev.Level, ev.ID, l.formatEvent(ev)); err != nil {
@@ -182,6 +193,12 @@ func (l *Logger) Event(ev Event) {
 		_ = l.events.Close()
 		l.events = nil
 	}
+}
+
+// eventLogLevel meldet, ob eine Stufe in das Windows-Anwendungsprotokoll
+// gehört. Nur Fehler sind dort vorgesehen.
+func eventLogLevel(level host.Level) bool {
+	return level == host.LevelError || level == host.LevelCritical
 }
 
 func (l *Logger) formatEvent(ev Event) string {
@@ -227,19 +244,9 @@ func sanitizeEventText(s string) string {
 	return s
 }
 
-// EventServiceStarted meldet einen erfolgreichen Dienststart.
-func (l *Logger) EventServiceStarted() {
-	l.Event(Event{ID: EventServiceStarted, Name: "ServiceStarted", Level: host.LevelInfo,
-		Message: fmt.Sprintf("VBX-Dienst '%s' wurde erfolgreich gestartet.", l.serviceName())})
-}
-
-// EventServiceStopped meldet ein reguläres Dienstende.
-func (l *Logger) EventServiceStopped() {
-	l.Event(Event{ID: EventServiceStopped, Name: "ServiceStopped", Level: host.LevelInfo,
-		Message: fmt.Sprintf("VBX-Dienst '%s' wurde erfolgreich beendet.", l.serviceName())})
-}
-
-// EventServiceStartFailed meldet einen fehlgeschlagenen Dienststart.
+// EventServiceStartFailed meldet einen fehlgeschlagenen Dienststart. Pro
+// fehlgeschlagenem Start entsteht genau ein Eintrag; die Ursache steht in der
+// Meldung.
 func (l *Logger) EventServiceStartFailed(cause error) {
 	l.Event(Event{ID: EventServiceStartFailed, Name: "ServiceStartFailed", Level: host.LevelError,
 		Message: fmt.Sprintf("VBX-Dienst '%s' konnte nicht gestartet werden. Ursache: %s", l.serviceName(), errText(cause))})
@@ -251,7 +258,8 @@ func (l *Logger) EventRuntimeFatalError(cause error) {
 		Message: fmt.Sprintf("VBX-Dienst '%s': schwerwiegender Laufzeitfehler. Ursache: %s", l.serviceName(), errText(cause))})
 }
 
-// EventAPIStartFailed meldet einen fehlgeschlagenen API-Start.
+// EventAPIStartFailed meldet einen fehlgeschlagenen API-Start im laufenden
+// Betrieb. Beim Dienststart übernimmt EventServiceStartFailed diese Meldung.
 func (l *Logger) EventAPIStartFailed(cause error) {
 	l.Event(Event{ID: EventAPIStartFailed, Name: "ApiStartFailed", Level: host.LevelError,
 		Message: fmt.Sprintf("VBX-Dienst '%s': API-Server konnte nicht gestartet werden. Ursache: %s", l.serviceName(), errText(cause))})
@@ -269,10 +277,17 @@ func (l *Logger) EventServiceUnexpectedStop(cause error) {
 		Message: fmt.Sprintf("VBX-Dienst '%s' wurde unerwartet beendet. Ursache: %s", l.serviceName(), errText(cause))})
 }
 
-// EventServiceWarning meldet eine betriebsrelevante Warnung.
-func (l *Logger) EventServiceWarning(message string) {
-	l.Event(Event{ID: EventServiceWarning, Name: "ServiceWarning", Level: host.LevelWarning,
-		Message: fmt.Sprintf("VBX-Dienst '%s': %s", l.serviceName(), message)})
+// EventServiceStopFailed meldet ein Dienstende mit Fehlern.
+func (l *Logger) EventServiceStopFailed(cause error) {
+	l.Event(Event{ID: EventServiceStopFailed, Name: "ServiceStopFailed", Level: host.LevelError,
+		Message: fmt.Sprintf("VBX-Dienst '%s' wurde mit Fehlern beendet. Ursache: %s", l.serviceName(), errText(cause))})
+}
+
+// EventSecurityOperationFailed meldet einen Fehler bei einer
+// sicherheitsrelevanten Operation, etwa beim Fehlstartschutz.
+func (l *Logger) EventSecurityOperationFailed(cause error) {
+	l.Event(Event{ID: EventSecurityOperationFailed, Name: "SecurityOperationFailed", Level: host.LevelError,
+		Message: fmt.Sprintf("VBX-Dienst '%s': sicherheitsrelevante Operation fehlgeschlagen. Ursache: %s", l.serviceName(), errText(cause))})
 }
 
 func (l *Logger) serviceName() string {

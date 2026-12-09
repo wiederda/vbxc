@@ -45,6 +45,12 @@ type timerEntry struct {
 	enabled  atomic.Bool
 	warned   atomic.Bool
 
+	// run serialisiert die Rückrufe dieses Timers über alle Generationen
+	// hinweg. Ein Neustart darf nicht neben einem noch laufenden Rückruf
+	// desselben Namens beginnen. Der Kanal hat die Kapazität 1; ein
+	// Rückruf belegt ihn für die Dauer seiner Ausführung.
+	run chan struct{}
+
 	// stop und running werden ausschließlich unter Runtime.timersMu
 	// verändert. Jeder Start erzeugt einen neuen Kanal, damit eine alte
 	// Auslöse-Schleife nicht versehentlich eine neuere Generation stoppt.
@@ -60,9 +66,11 @@ type Runtime struct {
 	vm    *vm.VM
 	chunk *bytecode.Chunk
 
-	// mu serialisiert jeden Zugriff auf die VM. Timer, API-Anfragen und
-	// Lebenszyklus-Aufrufe laufen dadurch nacheinander; der Interpreterzustand
-	// wird nie gleichzeitig verändert.
+	// mu serialisiert die eigentliche Bytecode-Ausführung. Timer-Rückrufe
+	// laufen jeweils auf einer eigenen Caller-VM (eigener Stapel), geben den
+	// Mutex aber an Blockierstellen (Datei/Netz/DB/timer.Delay) und periodisch
+	// (yield) frei. Dadurch kommen sich Timer desselben Dienstes nicht in die
+	// Quere, während der gemeinsame Interpreterzustand weiterhin geschützt ist.
 	mu sync.Mutex
 
 	ctx    context.Context
@@ -71,6 +79,16 @@ type Runtime struct {
 
 	timersMu sync.Mutex
 	timers   map[string]*timerEntry
+
+	// timerSlots begrenzt die Zahl gleichzeitig aktiver Timer-Rückrufe
+	// (timers.max_concurrent). Ein Rückruf belegt den Platz, bis er
+	// zurückkehrt - auch während eines blockierenden Builtins.
+	timerSlots chan struct{}
+
+	// builtinModuleMu enthält je freigegebenem Builtin-Modul eine eigene
+	// Sperre. Sie schützt den Modulzustand (z. B. Verbindungsmaps), während
+	// der Interpreter-Mutex an Blockierstellen freigegeben ist.
+	builtinModuleMu sync.Map // Modulname -> *sync.Mutex
 
 	apiMu      sync.Mutex
 	api        *api.Server
@@ -83,8 +101,11 @@ type Runtime struct {
 
 	// apiFailed merkt, ob ein api.Start-Aufruf fehlgeschlagen ist. Der
 	// Dienststart gilt dann als fehlgeschlagen, auch wenn das Programm den
-	// Fehlerwert ignoriert.
-	apiFailed atomic.Bool
+	// Fehlerwert ignoriert. apiStartErr hält die zugrunde liegende Ursache,
+	// damit der Dienststart sie in seinem einzelnen Fehlerereignis nennt.
+	// apiStartErr wird unter apiMu gelesen und geschrieben.
+	apiFailed   atomic.Bool
+	apiStartErr error
 }
 
 // NewRuntime erstellt eine Runtime für die angegebene Konfiguration.
@@ -101,10 +122,15 @@ func NewRuntime(cfg *Config, log *logging.Logger) (*Runtime, error) {
 	if _, err := os.Stat(cfg.Program); err != nil {
 		return nil, fmt.Errorf("Programm %s: %w", cfg.Program, err)
 	}
+	maxConcurrent := cfg.Timers.MaxConcurrent
+	if maxConcurrent <= 0 {
+		maxConcurrent = DefaultConfig().Timers.MaxConcurrent
+	}
 	return &Runtime{
-		cfg:    cfg,
-		log:    log,
-		timers: make(map[string]*timerEntry),
+		cfg:        cfg,
+		log:        log,
+		timers:     make(map[string]*timerEntry),
+		timerSlots: make(chan struct{}, maxConcurrent),
 	}, nil
 }
 
@@ -145,13 +171,23 @@ func (r *Runtime) Start(ctx context.Context) error {
 		return fmt.Errorf("Dienststart fehlgeschlagen: %w", err)
 	}
 	if r.apiFailed.Load() {
+		// Ursache unter apiMu lesen, bevor stopAPI denselben Mutex anfordert.
+		r.apiMu.Lock()
+		cause := r.apiStartErr
+		r.apiMu.Unlock()
 		r.stopAllTimers()
 		_ = r.stopAPI(2 * time.Second)
+		if cause != nil {
+			return fmt.Errorf("Dienststart fehlgeschlagen: HTTP-API konnte nicht gestartet werden: %w", cause)
+		}
 		return errors.New("Dienststart fehlgeschlagen: HTTP-API konnte nicht gestartet werden")
 	}
 
 	r.started.Store(true)
-	r.log.EventServiceStarted()
+	// Erfolgreiche Start- und Beendigungsmeldungen gehören nicht in das
+	// Windows-Anwendungsprotokoll; der SCM dokumentiert den Lebenszyklus im
+	// Systemprotokoll. Für die Diagnose stehen sie im Datei-Log.
+	r.log.Infof("Dienst '%s' wurde erfolgreich gestartet.", r.serviceName())
 	return nil
 }
 
@@ -189,8 +225,132 @@ func (r *Runtime) timeout() time.Duration {
 	return time.Duration(r.cfg.ShutdownTimeout) * time.Millisecond
 }
 
+// serviceName liefert den Dienstnamen für Meldungen im Datei-Log.
+func (r *Runtime) serviceName() string {
+	if r != nil && r.cfg != nil && strings.TrimSpace(r.cfg.Name) != "" {
+		return r.cfg.Name
+	}
+	return "vbxd"
+}
+
 // Logger liefert den Logger der Runtime (host.Host-Schnittstelle).
 func (r *Runtime) Logger() host.Logger { return r.log }
+
+// blockierendeBuiltinModule führt die Namensräume, deren Funktionen Datei-,
+// Netzwerk- oder Prozesszugriffe ausführen und daher beliebig lange dauern
+// können. Für sie gibt die Runtime den Ausführungs-Mutex während des Aufrufs
+// frei, damit andere Timer desselben Dienstes weiterlaufen. Funktionen ohne
+// Eintrag (z. B. math, string, array, json) gelten als schnell und bleiben
+// unter dem Mutex; das ist die sichere Voreinstellung.
+var blockierendeBuiltinModule = map[string]bool{
+	"file":      true,
+	"folder":    true,
+	"net":       true,
+	"websocket": true,
+	"smtp":      true,
+	"sftp":      true,
+	"ssh":       true,
+	"geo":       true,
+	"acme":      true,
+	"kuma":      true,
+	"git":       true,
+	"db":        true,
+	"ad":        true,
+	"service":   true,
+	"proc":      true,
+	"cert":      true,
+	"keystore":  true,
+	"export":    true,
+	"picture":   true,
+	"7z":        true,
+	"makemkv":   true,
+	"template":  true,
+	"reg":       true,
+	"computer":  true,
+	"timer":     true,
+	"api":       true,
+}
+
+func builtinBlockiert(module string) bool {
+	return blockierendeBuiltinModule[strings.ToLower(module)]
+}
+
+// builtinModuleConcurrent führt die freigegebenen Module, deren Builtins
+// bereits intern synchronisiert sind. Timer- und API-Funktionen delegieren an
+// geschützte Runtime-Zustände; sie brauchen keine zusätzliche Modulsperre.
+// Alle übrigen freigegebenen Module werden je Modul serialisiert, damit
+// packageweite Zustände (z. B. Verbindungsmaps oder letzte Statuswerte) nicht
+// gleichzeitig verändert werden.
+var builtinModuleConcurrent = map[string]bool{
+	"timer": true,
+	"api":   true,
+}
+
+// newCallVM erzeugt eine VM für einen Timer-Rückruf. Sie teilt Programm und
+// globale Umgebung mit der Haupt-VM, hat aber einen eigenen Stapel. Die Hooks
+// geben den Mutex an Blockierstellen frei, damit Timer desselben Dienstes
+// einander nicht anhalten.
+func (r *Runtime) newCallVM() *vm.VM {
+	caller := r.vm.NewCaller()
+	if caller == nil {
+		return nil
+	}
+	caller.SetYield(r.yieldExecution)
+	caller.SetBuiltinGate(r.gateBuiltin)
+	return caller
+}
+
+// yieldExecution gibt den Ausführungs-Mutex kurz frei. Der Aufrufer hält ihn
+// bereits; nach dem Wiederanfordern läuft genau dieser Rückruf weiter. Dadurch
+// bekommen andere Timer desselben Dienstes auch bei CPU-intensiven Schleifen
+// regelmäßig Ausführungszeit.
+func (r *Runtime) yieldExecution() {
+	r.mu.Unlock()
+	r.mu.Lock()
+}
+
+// gateBuiltin führt ein Builtin aus. Blockierende Namensräume laufen ohne den
+// Ausführungs-Mutex, damit ein langer Datei-, Netzwerk- oder Datenbankzugriff
+// die übrigen Timer nicht anhält. Gleichzeitige Aufrufe in dasselbe Modul
+// werden über eine Modulsperre serialisiert; so bleiben packageweite
+// Modulzustände geschützt. Enthält ein Aufruf veränderliche Werte (Array, Map,
+// Objekt, Bytes), bleibt der Interpreter-Mutex gehalten, weil der Rückruf sonst
+// gleichzeitig auf gemeinsame Globals zugreifen könnte.
+func (r *Runtime) gateBuiltin(name, module string, args []value.Value, call func([]value.Value) value.Value) value.Value {
+	if !builtinBlockiert(module) || hasMutableBuiltinArg(args) {
+		return call(args)
+	}
+	key := strings.ToLower(module)
+	r.mu.Unlock()
+	defer r.mu.Lock()
+	if builtinModuleConcurrent[key] {
+		return call(args)
+	}
+	lock := r.builtinModuleLock(key)
+	lock.Lock()
+	defer lock.Unlock()
+	return call(args)
+}
+
+// builtinModuleLock liefert die Modulsperre, die den Modulzustand während
+// eines freigegebenen Builtin-Aufrufs schützt.
+func (r *Runtime) builtinModuleLock(module string) *sync.Mutex {
+	lock, _ := r.builtinModuleMu.LoadOrStore(module, &sync.Mutex{})
+	return lock.(*sync.Mutex)
+}
+
+// hasMutableBuiltinArg meldet, ob ein Argument veränderlichen, gemeinsam
+// genutzten Zustand enthält. Solche Werte sind Referenzen in die globale
+// Umgebung und dürfen nicht außerhalb des Interpreter-Mutex verarbeitet werden.
+func hasMutableBuiltinArg(args []value.Value) bool {
+	for _, arg := range args {
+		switch arg.Kind {
+		case value.KindArr, value.KindArr2D, value.KindObj, value.KindMap, value.KindBytes:
+			return true
+		}
+	}
+	return false
+}
 
 // Started meldet, ob das Programm erfolgreich gestartet wurde.
 func (r *Runtime) Started() bool { return r.started.Load() }
@@ -246,9 +406,12 @@ func (r *Runtime) Shutdown(ctx context.Context, reason string) error {
 		r.log.Warnf("HTTP-API beim Beenden: %v", err)
 	}
 
-	// 4. Keine neuen Timer-Auslösungen mehr; laufende Rückrufe werden
-	// anschließend abgewartet.
+	// 4. Keine neuen Timer-Auslösungen mehr. Laufende Rückrufe werden vor den
+	// Abschlussprozeduren abgewartet, damit OnStop/OnShutdown nicht mitten in
+	// einen laufenden Handler geraten. Ein blockierter Rückruf darf das
+	// Herunterfahren nicht unbegrenzt aufhalten (Warnung bei Timeout).
 	r.stopAllTimers()
+	r.waitTimers(time.Until(deadline))
 
 	var firstErr error
 	// OnShutdown nur beim Herunterfahren des Betriebssystems.
@@ -270,22 +433,20 @@ func (r *Runtime) Shutdown(ctx context.Context, reason string) error {
 		}
 	}
 
-	// 5./6. Timerdefinitionen freigeben und laufende Rückrufe bis zum
-	// verbleibenden Zeitfenster abwarten; das Log schließt der Aufrufer.
+	// 5./6. Timerdefinitionen freigeben; das Log schließt der Aufrufer.
+	// Laufende Rückrufe wurden bereits oben abgewartet.
 	r.clearTimers()
-	r.waitTimers(time.Until(deadline))
 	r.started.Store(false)
 	host.Set(nil)
 	if r.cancel != nil {
 		r.cancel()
 	}
-	switch {
-	case firstErr == nil:
-		r.log.EventServiceStopped()
-	case errors.Is(firstErr, ErrShutdownTimeout):
-		r.log.EventRuntimeFatalError(firstErr)
-	default:
-		r.log.EventServiceWarning("Beendigung mit Fehlern: " + firstErr.Error())
+	if firstErr != nil {
+		// Fehler beim Beenden gehören ins Anwendungsprotokoll; die
+		// Einzelheiten stehen bereits im Datei-Log.
+		r.log.EventServiceStopFailed(firstErr)
+	} else {
+		r.log.Infof("Dienst '%s' wurde beendet (%s).", r.serviceName(), reason)
 	}
 	return firstErr
 }
@@ -324,6 +485,21 @@ func (r *Runtime) callLifecycle(name string, timeout time.Duration) error {
 
 // ---------- Timer ----------
 
+// Jede Runtime besitzt ihre eigene Timerverwaltung und eigene Auslöseschleifen.
+// Ein VBXD-Dienst läuft in einem eigenen Prozess; Timer unterschiedlicher
+// Dienste teilen sich daher weder Namen noch Zeitplan und können sich nicht
+// gegenseitig verzögern.
+//
+// Auch innerhalb einer Runtime laufen die Timer unabhängig: Jeder Timer hat
+// seine eigene Goroutine, und jeder Rückruf läuft auf einer eigenen Caller-VM.
+// Der Ausführungs-Mutex schützt den gemeinsamen Interpreterzustand, wird aber
+// an blockierenden Builtins und periodisch (yield) freigegeben. Ein langer
+// Datei-, Netzwerk- oder Datenbankzugriff hält die übrigen Timer desselben
+// Dienstes daher nicht an. Ein einzelner Timer löst sich nicht selbst erneut
+// aus, solange sein Rückruf noch läuft (seine Schleife wartet auf das Ende).
+// Das gilt auch über einen Neustart hinweg: Ein Name ist immer nur einmal
+// aktiv, und ein neuer Rückruf beginnt erst nach dem Ende des vorigen.
+
 // TimerStart erstellt einen Timer oder aktualisiert einen vorhandenen. Ein
 // erneuter Start erzeugt keinen zweiten Timer, sondern übernimmt das neue
 // Intervall und aktiviert die Auslösung.
@@ -345,7 +521,7 @@ func (r *Runtime) TimerStart(name string, interval time.Duration, oneShot bool) 
 	}
 	entry, ok := r.timers[name]
 	if !ok {
-		entry = &timerEntry{name: name}
+		entry = &timerEntry{name: name, run: make(chan struct{}, 1)}
 		r.timers[name] = entry
 	} else {
 		r.stopTimerLocked(entry)
@@ -576,7 +752,7 @@ func (r *Runtime) runTimer(entry *timerEntry, interval time.Duration, oneShot bo
 			if !entry.enabled.Load() || r.paused.Load() || r.stopping.Load() {
 				continue
 			}
-			r.fireTimer(entry)
+			r.fireTimer(entry, stop)
 			if oneShot {
 				r.markTimerStopped(entry, stop)
 				return
@@ -599,9 +775,72 @@ func (r *Runtime) markTimerStopped(entry *timerEntry, stop <-chan struct{}) {
 	entry.running = false
 }
 
-// fireTimer ruft die Ereignisprozedur eines Timers auf. Fehler werden
+// acquireTimerRun belegt den Ausführungsplatz eines Timers. Läuft bereits ein
+// Rückruf desselben Namens, wartet der Aufruf, bis dieser beendet ist. Ein
+// Stop oder das Dienstende bricht das Warten ab, damit das Herunterfahren
+// nicht durch eine überholte Generation blockiert wird.
+func (r *Runtime) acquireTimerRun(entry *timerEntry, stop <-chan struct{}) bool {
+	var ctxDone <-chan struct{}
+	if r.ctx != nil {
+		ctxDone = r.ctx.Done()
+	}
+	select {
+	case entry.run <- struct{}{}:
+		return true
+	case <-stop:
+		return false
+	case <-ctxDone:
+		return false
+	}
+}
+
+// acquireTimerSlot belegt einen Platz für einen laufenden Timer-Rückruf.
+// Während des Wartens auf einen freien Platz bleibt der Timer abbrechbar,
+// damit das Herunterfahren nicht durch timers.max_concurrent blockiert wird.
+func (r *Runtime) acquireTimerSlot(stop <-chan struct{}) bool {
+	if r.timerSlots == nil {
+		return true
+	}
+	var ctxDone <-chan struct{}
+	if r.ctx != nil {
+		ctxDone = r.ctx.Done()
+	}
+	select {
+	case r.timerSlots <- struct{}{}:
+		return true
+	case <-stop:
+		return false
+	case <-ctxDone:
+		return false
+	}
+}
+
+func (r *Runtime) releaseTimerSlot() {
+	if r.timerSlots != nil {
+		<-r.timerSlots
+	}
+}
+
+// fireTimer ruft die Ereignisprozedur eines Timers auf. Jeder Rückruf läuft
+// auf einer eigenen Caller-VM; der Ausführungs-Mutex wird nur an
+// Blockierstellen und beim kooperativen Yield freigegeben. Fehler werden
 // protokolliert, beenden aber nicht den Dienst.
-func (r *Runtime) fireTimer(entry *timerEntry) {
+//
+// Vor dem Aufruf wird der Timer selbst belegt: Rückrufe desselben Namens
+// laufen nie gleichzeitig, auch nicht nach einem Neustart. Danach wird ein
+// Platz aus timers.max_concurrent belegt. Ist das Limit erreicht, wartet der
+// Timer, bis ein anderer Rückruf endet oder der Dienst stoppt. Dadurch bleibt
+// die Zahl gleichzeitig aktiver Rückrufe begrenzt, ohne dass ein einzelner
+// langer Handler unbegrenzt viele weitere Rückrufe gleichzeitig startet.
+func (r *Runtime) fireTimer(entry *timerEntry, stop <-chan struct{}) {
+	if !r.acquireTimerRun(entry, stop) {
+		return
+	}
+	defer func() { <-entry.run }()
+	if !r.acquireTimerSlot(stop) {
+		return
+	}
+	defer r.releaseTimerSlot()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if r.stopping.Load() {
@@ -619,7 +858,11 @@ func (r *Runtime) fireTimer(entry *timerEntry) {
 		proc = "OnTimer"
 		args = []value.Value{value.StrVal(entry.name)}
 	}
-	if _, err := r.vm.CallProc(proc, args); err != nil {
+	caller := r.newCallVM()
+	if caller == nil {
+		return
+	}
+	if _, err := caller.CallProc(proc, args); err != nil {
 		r.log.Errorf("Timer '%s' (%s): %v", entry.name, proc, err)
 	}
 }
@@ -644,7 +887,14 @@ func (r *Runtime) APIStart() error {
 	}
 	if err := r.api.Start(); err != nil {
 		r.apiFailed.Store(true)
-		r.log.EventAPIStartFailed(err)
+		r.apiStartErr = err
+		r.log.Errorf("HTTP-API konnte nicht gestartet werden: %v", err)
+		// Beim Dienststart meldet der Aufrufer genau einen Startfehler
+		// (EventServiceStartFailed) mit dieser Ursache. Nur im laufenden
+		// Betrieb entsteht zusätzlich ein eigenes Ereignis.
+		if r.started.Load() {
+			r.log.EventAPIStartFailed(err)
+		}
 		return err
 	}
 	return nil
@@ -680,6 +930,35 @@ func (r *Runtime) APIRoute(method, path, handler string, requireAuth bool) error
 	return r.api.Route(method, path, handler, requireAuth)
 }
 
+// ServiceControlAllowed prüft die Dienststeuerung aus der Konfiguration
+// (api.permissions.services). Die Prüfung erfolgt unabhängig vom Aufrufweg und
+// gilt damit auch für direkte Aufrufe aus der VBB. Dienstnamen werden ohne
+// Beachtung der Groß-/Kleinschreibung verglichen.
+func (r *Runtime) ServiceControlAllowed(action, name string) error {
+	perms := r.cfg.API.Permissions.Services
+	if !perms.Enabled {
+		return errors.New("Dienststeuerung ist deaktiviert (api.permissions.services.enabled)")
+	}
+	name = strings.TrimSpace(name)
+	var allowed []string
+	switch strings.ToLower(strings.TrimSpace(action)) {
+	case "start":
+		allowed = perms.Start
+	case "stop":
+		allowed = perms.Stop
+	case "restart":
+		allowed = perms.Restart
+	default:
+		return fmt.Errorf("unbekannte Dienstaktion %q", action)
+	}
+	for _, entry := range allowed {
+		if strings.EqualFold(strings.TrimSpace(entry), name) {
+			return nil
+		}
+	}
+	return fmt.Errorf("Dienst %q ist für %q nicht freigegeben", name, strings.ToLower(strings.TrimSpace(action)))
+}
+
 func (r *Runtime) newAPIServer() *api.Server {
 	// Ein direkt gesetzter Legacy-Schlüssel (api.api_key) aktiviert die
 	// Prüfung ebenfalls, damit eine bestehende Konfiguration nicht
@@ -694,6 +973,7 @@ func (r *Runtime) newAPIServer() *api.Server {
 		AllowedMethods: r.cfg.API.AllowedMethods,
 		MaxBodyBytes:   r.cfg.API.MaxBodyBytes,
 		AccessCheck:    r.apiAccessAllowed,
+		ReadAllowed:    &r.cfg.API.Permissions.Read,
 	}, r.log, r.handleAPI)
 }
 

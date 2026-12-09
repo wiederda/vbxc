@@ -24,3 +24,18 @@ VBX API.md
 VBX Log.md
 VBX Timer.md
 Register und API-Erweiterungen.md
+Änderungen.md
+Entwicklungsanforderungen - Timer.md
+OFFENE-PUNKTE-VBXW-DOCKER.md
+VBXC Überprüfung.md
+VBXD – Verhalten bei Stop und Shutdown.md
+/tls/
+/data/
+/logs/
+/secrets/
+!/deploy/vbxd/vbxd.json
+
+compose.vbxd.yaml
+compose.yaml
+Dockerfile.vbxd
+Dockerfile

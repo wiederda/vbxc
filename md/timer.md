@@ -37,7 +37,9 @@ Fehlt beides, protokolliert VBXD eine Warnung und lässt den Timer weiterlaufen.
 - **Konkret:**
   Startet einen Timer. Ein bereits vorhandener Timer mit demselben Namen wird
   nicht doppelt angelegt; sein Intervall wird aktualisiert und er wird wieder
-  aktiviert.
+  aktiviert. Läuft noch ein Rückruf dieses Namens, wird er nicht unterbrochen;
+  der neue Rückruf beginnt erst nach dessen Ende. Ein Timer läuft damit im
+  selben Dienst nie zweimal gleichzeitig unter demselben Namen.
 - **Parameter:**
   - `name`: Eindeutiger Name des Timers.
   - `intervalMs`: Intervall in Millisekunden, muss größer als 0 sein.
@@ -75,7 +77,8 @@ Fehlt beides, protokolliert VBXD eine Warnung und lässt den Timer weiterlaufen.
 
 - **Konkret:**
   Startet einen Timer mit seinem zuletzt gespeicherten Intervall neu. Ein
-  unbekannter Name ist ein Fehler.
+  unbekannter Name ist ein Fehler. Ein noch laufender Rückruf wird nicht
+  unterbrochen; der nächste beginnt erst nach seinem Ende.
 - **Parameter:**
   - `name`: Name des Timers.
 - **Rückgabe:**
@@ -159,7 +162,8 @@ Fehlt beides, protokolliert VBXD eine Warnung und lässt den Timer weiterlaufen.
 ## timer.Delay(milliseconds)
 
 - **Konkret:**
-  Wartet einmalig die angegebene Zeit. Blockiert nur die aufrufende Aufgabe.
+  Wartet einmalig die angegebene Zeit. Blockiert nur den aufrufenden Timer;
+  andere Timer desselben Dienstes laufen währenddessen weiter.
 - **Parameter:**
   - `milliseconds`: Dauer in Millisekunden, nicht negativ.
 - **Rückgabe:**
@@ -169,10 +173,18 @@ Fehlt beides, protokolliert VBXD eine Warnung und lässt den Timer weiterlaufen.
 
 ## Verhalten im Dienst
 
-- Timer laufen unabhängig voneinander; ein längerer Rückruf blockiert andere
-  Timer nicht dauerhaft.
-- Alle VBX-Aufrufe werden von VBXD serialisiert, damit der Interpreterzustand
-  nie gleichzeitig verändert wird.
+- Jeder VBXD-Dienst besitzt seine eigene Timerverwaltung. Timer mit gleichen
+  Namen in unterschiedlichen Diensten sind völlig unabhängig voneinander und
+  können sich nicht gegenseitig verzögern.
+- Auch innerhalb eines Dienstes blockieren sich die Timer nicht gegenseitig.
+  Jeder Rückruf läuft auf einer eigenen Caller-VM; der gemeinsame
+  Interpreterzustand wird durch einen Mutex geschützt, der an blockierenden
+  Builtins (Datei, Netzwerk, Datenbank, `timer.Delay`) und periodisch
+  freigegeben wird. Rückrufe desselben Timers laufen nie gleichzeitig.
+- Ein Timername ist innerhalb eines Dienstes eindeutig. Auch ein erneuter
+  Start oder `timer.Restart` erzeugt keinen zweiten parallelen Rückruf: Ein
+  noch laufender Rückruf wird nicht unterbrochen, der nächste beginnt erst
+  nach seinem Ende.
 - Ein gestoppter Timer behält seine Definition und sein Intervall. Ein
   einmaliger Timer wird nach seiner Auslösung automatisch gestoppt, bleibt
   aber ebenfalls definiert.

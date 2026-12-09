@@ -181,7 +181,18 @@ Das Plugin-Verzeichnis kann über `VBX_PLUGIN_PATH` festgelegt werden.
 
 Für den Plugin-Cache steht die Umgebungsvariable `VBX_PLUGIN_CACHE` zur Verfügung. Sie dient dazu, den erneuten Zugriff auf Plugins zu beschleunigen.
 
+Der Pfad zur FFmpeg-Binary lässt sich über `VBX_FFMPEG` festlegen. Ohne Angabe sucht die Runtime `ffmpeg` beziehungsweise `ffmpeg.exe` über `PATH`.
+
+VBXD wertet dieselben Variablen aus und übernimmt sie bei `vbxd service install` in die Dienstdefinition (siehe `docs/VBXD.md`, Abschnitt 4.2).
+
 Eine `.vbb`-Datei enthält die benötigten externen WASM-Plugin-Dateien nicht automatisch.
+
+### 6.4 Keine Dienst-API
+
+VBXR führt interaktive Programme aus und stellt das Dienst-Modul `api` nicht
+bereit. Eine `.vbb`-Datei, die `#use api` verwendet, wird abgelehnt. Für
+HTTP-Aufrufe in interaktiven Programmen stehen die `net.*`-Funktionen zur
+Verfügung. Dienstprogramme mit API gehören zu VBXD.
 
 ## 7. Plattformen
 

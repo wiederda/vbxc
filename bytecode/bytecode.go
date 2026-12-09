@@ -5,7 +5,11 @@
 // in ein kompakteres Format überführbar.
 package bytecode
 
-import "vbxc/value"
+import (
+	"strings"
+
+	"vbxc/value"
+)
 
 type Op uint8
 
@@ -167,6 +171,24 @@ func (c *Chunk) RuntimeMode() string {
 		return ModeInteractive
 	}
 	return c.Mode
+}
+
+// UsesModule meldet, ob der Chunk ein "#use"-Modul verwendet. Die Namen werden
+// ohne Beachtung der Groß-/Kleinschreibung verglichen; zusammengefasste
+// Angaben wie "web,map" werden aufgeteilt.
+func (c *Chunk) UsesModule(name string) bool {
+	if c == nil {
+		return false
+	}
+	want := strings.ToLower(strings.TrimSpace(name))
+	for _, group := range c.Modules {
+		for _, module := range strings.Split(group, ",") {
+			if strings.ToLower(strings.Trim(strings.TrimSpace(module), `"'`)) == want {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // HasProc meldet, ob der Chunk eine Function oder ein Sub mit diesem Namen

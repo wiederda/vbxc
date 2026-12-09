@@ -213,6 +213,9 @@ func initServiceFunctions() {
 			return valpkg.Value{Kind: valpkg.KindStr, Str: "error: missing service name"}
 		}
 		name := args[0].Str
+		if errVal, ok := checkServicePermission("start", name); !ok {
+			return errVal
+		}
 		server := ""
 		if len(args) >= 2 {
 			server = args[1].Str
@@ -243,6 +246,9 @@ func initServiceFunctions() {
 			return valpkg.Value{Kind: valpkg.KindStr, Str: "error: missing service name"}
 		}
 		name := args[0].Str
+		if errVal, ok := checkServicePermission("stop", name); !ok {
+			return errVal
+		}
 		server := ""
 		if len(args) >= 2 {
 			server = args[1].Str
@@ -273,6 +279,9 @@ func initServiceFunctions() {
 			return valpkg.Value{Kind: valpkg.KindStr, Str: "error: missing service name"}
 		}
 		name := args[0].Str
+		if errVal, ok := checkServicePermission("restart", name); !ok {
+			return errVal
+		}
 		server := ""
 		if len(args) >= 2 {
 			server = args[1].Str

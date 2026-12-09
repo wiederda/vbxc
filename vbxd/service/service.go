@@ -6,6 +6,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -38,11 +39,18 @@ func NormalizeStartType(s string) (string, error) {
 
 // loadServiceConfig lädt die Konfiguration eines Dienstes. Der bei der
 // Installation hinterlegte vollständige Pfad hat Vorrang vor der Suche im
-// VBXD-Datenverzeichnis.
+// VBXD-Datenverzeichnis. Im Containerbetrieb wird der Pfad über VBXD_CONFIG
+// übergeben, wenn kein Argument angegeben ist.
 func loadServiceConfig(name, configPath string) (*vbxd.Config, string, error) {
-	if strings.TrimSpace(configPath) != "" {
+	if strings.TrimSpace(configPath) == "" {
+		configPath = strings.TrimSpace(os.Getenv("VBXD_CONFIG"))
+	}
+	if configPath != "" {
 		cfg, err := vbxd.LoadConfig(configPath)
 		return cfg, configPath, err
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, "", errors.New("kein Dienstname und kein Konfigurationspfad angegeben (VBXD_CONFIG)")
 	}
 	return vbxd.LoadConfigByName(name)
 }

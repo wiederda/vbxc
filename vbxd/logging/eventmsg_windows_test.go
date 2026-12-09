@@ -27,7 +27,7 @@ func TestMessageFileFormat(t *testing.T) {
 
 	arg := windows.StringToUTF16Ptr("Testmeldung")
 	args := []uintptr{uintptr(unsafe.Pointer(arg))}
-	for _, id := range []uint32{1000, 1001, 1100, 1101, 1102, 1103, 1104, 1200} {
+	for _, id := range []uint32{1100, 1101, 1102, 1103, 1104, 1105, 1106} {
 		buf := make([]uint16, 1024)
 		n, err := windows.FormatMessage(
 			windows.FORMAT_MESSAGE_FROM_HMODULE|windows.FORMAT_MESSAGE_ARGUMENT_ARRAY,

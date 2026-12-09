@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -70,6 +71,68 @@ func TestLookupPrefersSpecificRoute(t *testing.T) {
 	route, _, ok = s.lookup("GET", "/api/anderes")
 	if !ok || route.Handler != "Alle" {
 		t.Fatalf("Platzhalter: %+v ok=%v", route, ok)
+	}
+}
+
+func TestReadPermission(t *testing.T) {
+	deny := false
+	allow := true
+
+	s := newTestServer(t, Config{ReadAllowed: &deny})
+	if err := s.Route("GET", "/x", "X", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Route("POST", "/x", "X", false); err != nil {
+		t.Fatal(err)
+	}
+	do := func(method string) int {
+		rec := httptest.NewRecorder()
+		s.serveHTTP(rec, httptest.NewRequest(method, "/x", nil))
+		return rec.Code
+	}
+	if code := do("GET"); code != http.StatusForbidden {
+		t.Fatalf("GET ohne Leseberechtigung: %d", code)
+	}
+	if code := do("HEAD"); code != http.StatusForbidden {
+		t.Fatalf("HEAD ohne Leseberechtigung: %d", code)
+	}
+	if code := do("OPTIONS"); code != http.StatusNoContent {
+		t.Fatalf("OPTIONS ist protokollbedingt erlaubt: %d", code)
+	}
+	if code := do("POST"); code != http.StatusOK {
+		t.Fatalf("POST darf nicht an der Leseberechtigung scheitern: %d", code)
+	}
+
+	s = newTestServer(t, Config{ReadAllowed: &allow})
+	if err := s.Route("GET", "/x", "X", false); err != nil {
+		t.Fatal(err)
+	}
+	if code := do("GET"); code != http.StatusOK {
+		t.Fatalf("GET mit Leseberechtigung: %d", code)
+	}
+}
+
+// TestTokenNeverTreatedAnonym prüft, dass ein mitgesendeter Token auch bei
+// deaktivierter globaler Authentifizierung geprüft wird.
+func TestTokenNeverTreatedAnonym(t *testing.T) {
+	s := newTestServer(t, Config{})
+	if err := s.Route("GET", "/x", "X", false); err != nil {
+		t.Fatal(err)
+	}
+
+	req := httptest.NewRequest("GET", "/x", nil)
+	req.Header.Set("Authorization", "Bearer falsch")
+	rec := httptest.NewRecorder()
+	s.serveHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("ungültiger Token wurde als anonym behandelt: %d", rec.Code)
+	}
+
+	req = httptest.NewRequest("GET", "/x", nil)
+	rec = httptest.NewRecorder()
+	s.serveHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Anfrage ohne Token: %d", rec.Code)
 	}
 }
 
@@ -262,6 +325,90 @@ func TestServerWildcardMethodRequiresAuthForWrites(t *testing.T) {
 	}
 	if code := do("POST", "geheim"); code != http.StatusOK {
 		t.Fatalf("POST über *-Route mit Token: %d", code)
+	}
+}
+
+func TestHealthEndpoint(t *testing.T) {
+	accessCalls := 0
+	s := New(Config{
+		APIKey:         "geheim",
+		AuthEnabled:    true,
+		AllowedMethods: []string{"GET", "HEAD"},
+		AccessCheck: func(string) bool {
+			accessCalls++
+			return false
+		},
+	}, nopLogger{}, func(req host.APIRequest, proc string) host.APIResponse {
+		t.Fatalf("Health-Endpunkt darf keinen VBX-Handler aufrufen: %s", proc)
+		return host.APIResponse{}
+	})
+
+	// GET liefert ohne Token und trotz sperrender Zugriffskontrolle 200.
+	req := httptest.NewRequest("GET", HealthPath, nil)
+	rec := httptest.NewRecorder()
+	s.serveHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s: %d", HealthPath, rec.Code)
+	}
+	if got := rec.Body.String(); got != "ok\n" {
+		t.Fatalf("Health-Body = %q", got)
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "text/plain; charset=utf-8" {
+		t.Fatalf("Content-Type = %q", ct)
+	}
+
+	// HEAD ist erlaubt und liefert keinen Körper.
+	req = httptest.NewRequest("HEAD", HealthPath, nil)
+	rec = httptest.NewRecorder()
+	s.serveHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("HEAD %s: %d", HealthPath, rec.Code)
+	}
+	if rec.Body.Len() != 0 {
+		t.Fatalf("HEAD-Body = %q", rec.Body.String())
+	}
+
+	// Schreibende Methoden werden abgelehnt.
+	req = httptest.NewRequest("POST", HealthPath, nil)
+	rec = httptest.NewRecorder()
+	s.serveHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST %s: %d", HealthPath, rec.Code)
+	}
+	if accessCalls != 0 {
+		t.Fatalf("Zugriffskontrolle wurde für Health aufgerufen: %d", accessCalls)
+	}
+}
+
+func TestHealthEndpointOverHTTP(t *testing.T) {
+	s := newTestServer(t, Config{Bind: "127.0.0.1:0"})
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		_ = s.Stop(ctx)
+	}()
+
+	s.mu.RLock()
+	addr := s.ln.Addr().String()
+	s.mu.RUnlock()
+
+	resp, err := http.Get("http://" + addr + HealthPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET %s: %d", HealthPath, resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(body) != "ok\n" {
+		t.Fatalf("Health-Body = %q", string(body))
 	}
 }
 

@@ -88,8 +88,18 @@ type Host interface {
 	// Sie wird verwendet, wenn die Handler-Prozedur keine Antwort liefert
 	// (Sub statt Function) und stattdessen ApiResponse aufruft.
 	SetAPIResponse(resp APIResponse)
+
+	// ServiceControlAllowed prüft die konfigurierte Dienststeuerung. action
+	// ist "start", "stop" oder "restart". Die Prüfung gilt auch für direkte
+	// Aufrufe aus der VBB, damit die HTTP-Berechtigungen nicht umgangen
+	// werden können.
+	ServiceControlAllowed(action, name string) error
 }
 
+// Der Host ist prozessweit eindeutig. VBXD betreibt genau eine Runtime pro
+// Prozess; dadurch gehören Timer- und API-Aufrufe immer zu genau einem Dienst.
+// Mehrere Runtimes im selben Prozess teilen sich diesen Host und bilden keinen
+// regulären Dienstbetrieb ab.
 var current atomic.Value // speichert holder
 
 type holder struct{ h Host }

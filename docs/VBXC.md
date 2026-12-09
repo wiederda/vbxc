@@ -1,14 +1,14 @@
 # VBXC – Compiler und Entwicklungswerkzeug
 
-VBXC ist das Compiler- und Entwicklungswerkzeug von VBX. Es verarbeitet `.vb`-Quelldateien, kann Skripte direkt ausführen, erstellt zielsystemspezifische `.vbb`-Dateien und stellt verschiedene Analysewerkzeuge bereit.
+VBXC ist das Compiler- und Entwicklungswerkzeug von VBX. Es verarbeitet ausschließlich `.vb`-Quelldateien, kann Skripte direkt ausführen, erstellt zielsystemspezifische `.vbb`-Dateien und stellt verschiedene Analysewerkzeuge bereit.
 
-VBXC ist keine Runtime für kompilierte Programme. Dafür ist VBXR vorgesehen. Windows-Dienstprogramme werden über VBXD ausgeführt.
+VBXC ist keine Runtime für kompilierte Programme. Dafür ist VBXR vorgesehen. Windows-Dienstprogramme werden über VBXD ausgeführt. HTML- und HTM-Dateien mit eingebettetem VBX-Code verarbeitet VBXW unabhängig von VBXC.
 
 ## 1. Aufgaben von VBXC
 
 VBXC übernimmt folgende Aufgaben:
 
-- Direkte Ausführung von `.vb`-Quelldateien über den Evaluator
+- Direkte Ausführung von `.vb`-Quelldateien über den Evaluator (nur VBXR-kompatible Programme)
 - Prüfung von Skripten ohne Ausführung
 - Kompilierung von `.vb`-Dateien in `.vbb`-Dateien
 - Erzeugung von zielsystemspezifischem x86-64-Maschinencode
@@ -25,6 +25,7 @@ VBXC erzeugt keine eigenständigen ausführbaren `.exe`-Dateien.
 
 ```bash
 vbxc <quelle.vb>
+vbxc run <quelle.vb>
 
 vbxc build windows|linux <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]
 
@@ -48,6 +49,7 @@ vbxc -v
 | Befehl | Beschreibung |
 |---|---|
 | `vbxc <quelle.vb>` | Führt ein VBX-Skript direkt aus |
+| `vbxc run <quelle.vb>` | Führt ein VBX-Skript direkt aus (nur VBXR-kompatibel) |
 | `vbxc build windows <quelle.vb>` | Erstellt eine `.vbb`-Datei für Windows/amd64 |
 | `vbxc build linux <quelle.vb>` | Erstellt eine `.vbb`-Datei für Linux/amd64 |
 | `-o <ziel.vbb>` | Legt den Namen und Pfad der Ausgabedatei fest |
@@ -65,13 +67,16 @@ vbxc -v
 | `-shell -h` | Zeigt die Hilfe zur Shell |
 | `-v` | Zeigt die Versionsinformationen |
 
-Ohne Unterbefehl führt `vbxc <quelle.vb>` das Skript direkt aus.
+Ohne Unterbefehl führt `vbxc <quelle.vb>` das Skript direkt aus; `vbxc run <quelle.vb>` ist gleichbedeutend. Direkt ausgeführt werden nur Programme, die mit VBXR kompatibel sind. Enthält ein Skript `OnStart`/`OnStop` oder bindet es das VBXD-Modul `api` ein, lehnt VBXC die direkte Ausführung ab und verweist auf VBXD. Dienst- und API-Programme werden zum Testen mit VBXD gestartet.
 
 Bei `build` sind ausschließlich `windows` und `linux` als Zielbetriebssystem vorgesehen. Ohne Angabe von `-o` erhält die Ausgabedatei den Namen der Quelldatei mit der Endung `.vbb`.
 
 ## 3. Ausführungsmodi
 
-VBXC unterscheidet anhand der Dateiendung zwischen Quelltext und kompilierten Dateien.
+VBXC verarbeitet ausschließlich `.vb`-Quelldateien. Andere Endungen werden mit
+einem Fehler abgelehnt; eine Ausnahme ist die gezielte Bytecode-Inspektion von
+`.vbb`-Dateien mit `dis`. VBXC unterscheidet anhand der Dateiendung zwischen
+Quelltext und kompilierten Dateien.
 
 ### 3.1 VB-Quelldateien
 
@@ -82,6 +87,7 @@ Dabei gilt:
 - Es wird keine `.vbb`-Datei erzeugt.
 - Die Ausführung erfolgt unmittelbar im VBXC-Prozess.
 - Die Ausführung erfolgt ohne vorherige Bytecode-Erzeugung.
+- Es laufen nur VBXR-kompatible Programme. `OnStart`/`OnStop` kennzeichnen ein Dienstprogramm; das Modul `api` gehört zu VBXD. Beides wird abgelehnt (siehe Abschnitt 3.3).
 
 Beispiel:
 
@@ -96,6 +102,21 @@ Eine `.vbb`-Datei wird von VBXC nicht ausgeführt.
 VBXC kann `.vbb`-Dateien inspizieren und deren Bytecode anzeigen. Für die Ausführung ist die Runtime VBXR vorgesehen.
 
 VBXR akzeptiert ausschließlich `.vbb`-Dateien mit vorab erzeugtem Maschinencode.
+
+### 3.3 Direkte Ausführung und Programmtyp
+
+`vbxc` führt nur Programme aus, die vollständig mit VBXR kompatibel sind. Vor
+der Ausführung prüft VBXC den Quelltext:
+
+- `OnStart` oder `OnStop` kennzeichnen ein Dienstprogramm. Es wird nicht direkt
+  ausgeführt, sondern mit VBXD getestet und gestartet.
+- Das Modul `api` gehört zur VBXD-API und wird ebenfalls abgelehnt.
+- Includes werden mitgeprüft; die genannten Prozeduren und Module können auch
+  aus einer eingebundenen Datei stammen.
+
+Syntaxfehler meldet die Ausführung wie bisher. Die Prüfung ersetzt weder
+`-dryrun` noch `build`; sie verhindert nur, dass Dienst- oder API-Programme
+versehentlich über die falsche Runtime laufen.
 
 ## 4. Kompilierung und VBB-Dateien
 
@@ -122,6 +143,11 @@ interaktives Programm für VBXR. `-service` und `-interactive` erzwingen den
 Modus ausdrücklich. Da VBXD beide Lebenszyklusprozeduren verlangt, wird ein
 Programm mit nur einer der beiden Prozeduren mit einer Fehlermeldung
 abgelehnt.
+
+Ein interaktives Programm darf das Dienst-Modul `api` nicht einbinden; `build`
+lehnt `#use api` für den interaktiven Modus ab. Dienstprogramme mit `#use api`
+bleiben zulässig. Für HTTP-Aufrufe in interaktiven Programmen stehen die
+`net.*`-Funktionen zur Verfügung.
 
 ### 4.2 Eigenschaften
 
@@ -395,7 +421,7 @@ vbxc help json
 
 Diese Werkzeuge dienen der Entwicklung, Fehlersuche und Untersuchung von VBX-Programmen.
 
-## 10. Abgrenzung zu VBXR und VBXD
+## 10. Abgrenzung zu VBXR, VBXD und VBXW
 
 VBX besteht aus getrennten Komponenten mit unterschiedlichen Aufgaben.
 
@@ -404,12 +430,16 @@ VBX besteht aus getrennten Komponenten mit unterschiedlichen Aufgaben.
 | **VBXC** | Verarbeitet `.vb`-Quelltext, führt ihn direkt aus und erstellt `.vbb`-Dateien |
 | **VBXR** | Führt kompilierte `.vbb`-Programme aus |
 | **VBXD** | Führt speziell für den Windows-Dienstbetrieb vorgesehene `.vbb`-Programme aus |
+| **VBXW** | Verarbeitet HTML-/HTM-Dateien mit eingebetteten `<vbx>`-Blöcken |
 
 Eine mit VBXC erzeugte normale `.vbb`-Datei ist für VBXR vorgesehen.
 
 Dienstprogramme für VBXD verwenden ein eigenes Format beziehungsweise eine eigene Zieldefinition und können nicht mit VBXR gestartet werden.
 
+VBXW benötigt VBXC nicht: Es liest HTML-/HTM-Dateien, führt die eingebetteten VBX-Bereiche in seiner eigenen Runtime aus und liefert fertiges HTML. VBXC kennt weder die HTML-Verarbeitung noch die internen Funktionen des Webservers.
+
 Die jeweiligen Aufgaben und Schnittstellen sind in den separaten Dokumenten beschrieben:
 
 - [VBXR.md](VBXR.md)
 - [VBXD.md](VBXD.md)
+- [VBXW.md](VBXW.md)

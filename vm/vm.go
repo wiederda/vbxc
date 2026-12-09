@@ -53,7 +53,24 @@ type VM struct {
 	callIn  *bytecode.Chunk
 	modules map[string]bool
 	chunk   *bytecode.Chunk // zuletzt geladener Chunk (für CallProc)
+
+	// yield wird während der Ausführung regelmäßig aufgerufen. VBXD nutzt das,
+	// um lange Timer-Rückrufe kooperativ zu unterbrechen, damit andere Timer
+	// desselben Dienstes weiterlaufen. Ohne gesetzten Hook entsteht kein
+	// zusätzlicher Aufwand außer dem Zähler.
+	yield      func()
+	yieldSteps int
+
+	// builtinGate umschließt Builtin-Aufrufe. VBXD kann damit blockierende
+	// Builtins (Datei-, Netzwerk-, Datenbankzugriffe, timer.Delay) außerhalb
+	// des Ausführungs-Mutex laufen lassen, damit Timer desselben Dienstes sich
+	// nicht gegenseitig anhalten. Ohne gesetzten Hook wird direkt aufgerufen.
+	builtinGate func(name, module string, args []value.Value, call func([]value.Value) value.Value) value.Value
 }
+
+// yieldInterval bestimmt, nach wie vielen Ausführungsschritten ein gesetzter
+// yield-Hook aufgerufen wird.
+const yieldInterval = 2048
 
 // Maximale Verschachtelung von Function/Sub-Aufrufen. Anders als im
 // Interpreter endet eine Endlosrekursion damit in einem Skript-Fehler statt
@@ -68,6 +85,37 @@ func New() *VM {
 		funcs:      make(map[string]*bytecode.Func),
 		subs:       make(map[string]*bytecode.Func),
 	}
+}
+
+// NewCaller erzeugt eine VM für einen parallelen Prozeduraufruf. Sie teilt
+// Programm, globale Umgebung, JIT und Ausgabe mit vm, besitzt aber einen
+// eigenen Ausführungsstapel. So kann VBXD mehrere Timer-Rückrufe gleichzeitig
+// in Flight halten, während der Aufrufer die eigentliche Ausführung
+// serialisiert (die VM selbst bleibt nicht nebenläufig sicher).
+func (vm *VM) NewCaller() *VM {
+	if vm == nil {
+		return nil
+	}
+	return &VM{
+		Out:        vm.Out,
+		Env:        vm.Env,
+		jit:        vm.jit,
+		deprecated: vm.deprecated,
+		funcs:      vm.funcs,
+		subs:       vm.subs,
+		modules:    vm.modules,
+		chunk:      vm.chunk,
+	}
+}
+
+// SetYield setzt den Hook, der während der Ausführung regelmäßig aufgerufen
+// wird (kooperative Unterbrechung). nil schaltet ihn ab.
+func (vm *VM) SetYield(fn func()) { vm.yield = fn }
+
+// SetBuiltinGate setzt den Hook, der Builtin-Aufrufe umschließt. nil schaltet
+// ihn ab; dann wird das Builtin direkt ausgeführt.
+func (vm *VM) SetBuiltinGate(fn func(name, module string, args []value.Value, call func([]value.Value) value.Value) value.Value) {
+	vm.builtinGate = fn
 }
 
 func (vm *VM) push(v value.Value) { vm.stack = append(vm.stack, v) }
@@ -236,9 +284,24 @@ func (vm *VM) exec(c *bytecode.Chunk, code []bytecode.Instr, pos []bytecode.Pos,
 	skipEntry := false
 
 	for {
+		// Kooperative Unterbrechung: VBXD setzt den Hook nur für Timer-Aufrufe.
+		// Er wird nach einer festen Zahl interpretierter Schritte und zusätzlich
+		// nach jedem JIT-Fenster aufgerufen (ein JIT-Fenster kann bis zu seinem
+		// Safepoint-Budget laufen).
+		if vm.yield != nil {
+			vm.yieldSteps++
+			if vm.yieldSteps >= yieldInterval {
+				vm.yieldSteps = 0
+				vm.yield()
+			}
+		}
+
 		if len(tab) > 0 && !skipEntry {
 			if e := tab[ip]; e != nil {
 				ip = int(e.Run(env, &vm.stack))
+				if vm.yield != nil {
+					vm.yield()
+				}
 				skipEntry = true
 				continue
 			}
@@ -792,6 +855,9 @@ func (vm *VM) call(c *bytecode.Chunk, env *Environment, name string, args []valu
 		if info.Deprecated != "" && !vm.deprecated[name] {
 			vm.deprecated[name] = true
 			fmt.Fprintf(os.Stderr, "\033[33m[WARNUNG]\033[0m '%s' ist veraltet - benutze stattdessen %s\n", name, info.Deprecated)
+		}
+		if vm.builtinGate != nil {
+			return vm.builtinGate(name, info.Module, args, info.Fn)
 		}
 		return info.Fn(args)
 	}

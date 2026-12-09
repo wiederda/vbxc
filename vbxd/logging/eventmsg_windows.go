@@ -16,7 +16,7 @@ import (
 // Die Ereignisquelle VBX nutzt eine eigene Nachrichtendatei. Windows löst die
 // Beschreibung eines Ereignisses anhand der Event-ID aus einer
 // RT_MESSAGETABLE-Ressource auf. EventCreate.exe deckt nur die IDs 1-1000 ab;
-// die VBX-IDs 1001, 1100-1104 und 1200 würden dort als "Beschreibung nicht
+// die VBX-IDs 1001 und 1100-1200 würden dort als "Beschreibung nicht
 // gefunden" erscheinen.
 const (
 	messageFileVersion = "1"

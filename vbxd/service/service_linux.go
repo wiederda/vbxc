@@ -35,6 +35,10 @@ func Install(cfg *vbxd.Config, configPath string, opts InstallOptions) error {
 	if err != nil {
 		return err
 	}
+	env, err := ServiceEnvironment()
+	if err != nil {
+		return err
+	}
 	if _, err := os.Stat(unitPath(cfg.Name)); err == nil {
 		return fmt.Errorf("Dienst '%s' existiert bereits (%s)", cfg.Name, unitPath(cfg.Name))
 	}
@@ -51,7 +55,13 @@ func Install(cfg *vbxd.Config, configPath string, opts InstallOptions) error {
 	b.WriteString("Type=simple\n")
 	b.WriteString(fmt.Sprintf("ExecStart=\"%s\" service run \"%s\" \"%s\"\n", exe, cfg.Name, configPath))
 	b.WriteString("WorkingDirectory=" + workDir + "\n")
-	b.WriteString("Environment=VBXD_HOME=" + vbxd.Home() + "\n")
+	b.WriteString("Environment=" + systemdEnvironmentValue("VBXD_HOME="+vbxd.Home()) + "\n")
+	// Wie bei VBXR wirkende Umgebungsvariablen übernimmt die Unit aus der
+	// Installationsumgebung. systemd selbst reicht die Shell-Umgebung nicht
+	// weiter; deshalb werden die Werte fest in die Unit geschrieben.
+	for _, kv := range env {
+		b.WriteString("Environment=" + systemdEnvironmentValue(kv) + "\n")
+	}
 	b.WriteString("Restart=on-failure\nRestartSec=5\n")
 	user := strings.TrimSpace(opts.User)
 	if strings.EqualFold(user, "LocalSystem") {
@@ -132,9 +142,13 @@ func Run(name, configPath string) error {
 	if err != nil {
 		return err
 	}
-	// Ein Dienst besitzt keine interaktive Konsole. Die JSON-Datei wird
-	// dabei nicht verändert.
-	cfg.Log.Console = false
+	// Ein systemd-Dienst besitzt keine interaktive Konsole. Im Container
+	// (kein INVOCATION_ID/JOURNAL_STREAM) bleibt die Konfiguration
+	// maßgeblich, damit 'log.console' die Ausgabe für 'docker logs' liefert.
+	// Die JSON-Datei wird dabei nicht verändert.
+	if os.Getenv("INVOCATION_ID") != "" || os.Getenv("JOURNAL_STREAM") != "" {
+		cfg.Log.Console = false
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return vbxd.RunConfig(ctx, cfg)
