@@ -511,6 +511,47 @@ Ohne Session-Verwaltung durch den Anwendungscode entstehen keine Cookies.
 
 ---
 
+## CSRF-Schutz
+
+VBXW kann verändernde Anfragen zentral gegen CSRF schützen. Die Option
+`request.csrf` in `config.json` aktiviert die Prüfung. `GET`, `HEAD` und
+`OPTIONS` sind ausgenommen; `POST`, `PUT`, `PATCH` und `DELETE` benötigen einen
+gültigen Token.
+
+Der Token ist an die Session gebunden und wird aus einem prozessweiten
+Geheimnis abgeleitet. Fehlt der Token oder ist er ungültig, lehnt VBXW die
+Anfrage vor der Ausführung der Seite mit `403` ab; Session-Daten werden nicht
+verändert. Tokens aus Query-Parametern werden nicht akzeptiert.
+
+## web.CSRFToken()
+- **Konkret:**
+  Liefert das CSRF-Token der laufenden Session. Bei Bedarf wird eine Session
+  samt Cookie angelegt.
+- **Rückgabe:**
+  `StrVal`
+
+## web.CSRFField()
+- **Konkret:**
+  Liefert ein verstecktes Formularfeld mit dem CSRF-Token. Das Feld heißt
+  `_csrf` und wird direkt in ein `<form>` eingefügt.
+- **Rückgabe:**
+  `StrVal`
+- **Beispiel:**
+  ```vbx
+  web.Write(web.CSRFField())
+  ```
+
+## web.CSRFValid()
+- **Konkret:**
+  Prüft den CSRF-Token der laufenden Anfrage gegen die Session. Der Token wird
+  aus dem Formularfeld `_csrf` oder dem Header `X-CSRF-Token` gelesen. Für
+  eigene Sonderfälle; die zentrale Prüfung übernimmt VBXW bei aktiviertem
+  `request.csrf`.
+- **Rückgabe:**
+  `BoolVal`
+
+---
+
 ## Sicherheit
 
 - `web.Write` gibt Text unverändert aus. Dynamische Inhalte immer über
@@ -521,6 +562,9 @@ Ohne Session-Verwaltung durch den Anwendungscode entstehen keine Cookies.
   `onclick` werden abgelehnt.
 - Sessions sind zufällige 128-Bit-IDs aus `crypto/rand`. Ein `Secure`-Flag
   erhält das Session-Cookie bei TLS-Verbindungen.
+- CSRF-Schutz ist über `request.csrf` aktivierbar. Formulare geben den
+  sessiongebundenen Token mit `web.CSRFField()` aus; für AJAX ist der Header
+  `X-CSRF-Token` vorgesehen. Tokens aus Query-Parametern werden abgelehnt.
 - Die Bind-Adresse steht in `server.address` der `config.json`; Standard ist
   `0.0.0.0`. Für rein lokalen Betrieb `127.0.0.1` setzen und TLS über
   `server.tls` aktivieren. `X-Forwarded-*`-Header werden nicht automatisch

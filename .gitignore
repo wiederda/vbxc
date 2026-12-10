@@ -17,25 +17,19 @@ builds_count.sh
 build_info.html
 CHANGES.md
 DESIGN.md
-FINAL_REPORT.md
-VBX EventLog.md
-VBXD_Entwicklung.md
-VBX API.md
-VBX Log.md
-VBX Timer.md
-Register und API-Erweiterungen.md
-Änderungen.md
-Entwicklungsanforderungen - Timer.md
-OFFENE-PUNKTE-VBXW-DOCKER.md
-VBXC Überprüfung.md
-VBXD – Verhalten bei Stop und Shutdown.md
+
 /tls/
 /data/
 /logs/
 /secrets/
+/_Testskripte/
+/Aufträge/
 !/deploy/vbxd/vbxd.json
-
+./vbxw/test
 compose.vbxd.yaml
 compose.yaml
 Dockerfile.vbxd
 Dockerfile
+Auftrag – Automatisierte Tests für VBXW.md
+Brainstorming – Automatisiertes VBX-Testwerkzeug.md
+Secure-Kennzeichnung in VBXW.md

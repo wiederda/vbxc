@@ -93,6 +93,13 @@ vorigen.
 Beim Stoppen werden laufende Rückrufe bis zum `shutdown_timeout` abgewartet,
 bevor `OnShutdown`/`OnStop` laufen.
 
+Timer-Namen werden ohne Beachtung der Groß-/Kleinschreibung verglichen. Bereits
+beim Bauen prüft `vbxc build` im Service-Modus die Eindeutigkeit der Namen
+sowie die Zuordnung zwischen `OnStart` und `OnStop`; ein Verstoß verhindert die
+VBB-Datei. Dynamische Timer-Namen werden abgelehnt, weil sie sich nicht
+statisch prüfen lassen. `timer.StopAll()` in `OnStop` gilt als vollständige
+Bereinigung.
+
 Die Abnahmekriterien aus der Timer-Anforderung prüft
 `vbxd/timer_services_test.go`: zwei Dienste mit gleichem Timernamen, ein
 blockierender Handler in einem anderen Dienst, ein langer Handler neben einem

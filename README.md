@@ -1,6 +1,6 @@
 # VBX
 
-VBX ist eine dynamisch typisierte Skriptsprache mit einer an Visual Basic angelehnten Syntax. Die Implementierung erfolgt in Go.
+VBX ist eine dynamisch typisierte Skriptsprache mit einer an vb.net angelehnten Syntax. Die Implementierung erfolgt in Go.
 
 VBX ermöglicht die Entwicklung und Ausführung von Skripten sowie die Erstellung kompilierter Programme für Windows und Linux.
 
@@ -19,7 +19,7 @@ Die Komponenten haben klar getrennte Aufgaben. Insbesondere werden normale VBB-P
 
 ## Features
 
-- An Visual Basic angelehnte Syntax
+- An vb.net angelehnte Syntax
 - Dynamische Typisierung
 - Funktionen und Subs
 - Arrays und Maps
@@ -103,6 +103,17 @@ systemd-Unit oder launchd-Daemon eingerichtet werden.
 Weitere Informationen: [VBXW - Webserver](docs/VBXW.md) und
 [Web-Modul](md/web.md).
 
+Ein vollständiges, lauffähiges Beispiel mit Startseite, Session-Zähler,
+Fragment/AJAX und Kontaktformular liegt unter
+[`beispiele/vbxw-demo`](beispiele/vbxw-demo/). Start aus dem
+Repository-Stamm:
+
+```bash
+go run ./cmd/vbxw -config beispiele/vbxw-demo/config.json
+```
+
+Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
+
 Für den Containerbetrieb liegen `Dockerfile` und `compose.yaml` bereit. Das
 Image setzt `VBXW_CONTAINER=1`; die Konfiguration erfolgt über
 `VBXW_*`-Umgebungsvariablen in Compose statt über eine `config.json`.
@@ -122,6 +133,7 @@ Die technische Dokumentation ist in separate Dokumente aufgeteilt:
 - [VBXD – Windows-Dienst](docs/VBXD.md)
 - [VBXW – Webserver](docs/VBXW.md)
 - [Web-Modul](md/web.md)
+- [Passwort-Modul](md/password.md)
 
 ## Modul-System
 

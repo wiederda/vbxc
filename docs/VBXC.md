@@ -149,6 +149,21 @@ lehnt `#use api` für den interaktiven Modus ab. Dienstprogramme mit `#use api`
 bleiben zulässig. Für HTTP-Aufrufe in interaktiven Programmen stehen die
 `net.*`-Funktionen zur Verfügung.
 
+#### 4.1.1 Timer-Prüfungen für Dienstprogramme
+
+Im Service-Modus prüft `build` die Timer-Definitionen, bevor die Zieldatei
+angelegt wird. Bei einem Verstoß endet der Build mit Fehlercode und einer
+Meldung mit Quelldatei und Zeile; es entsteht keine VBB-Datei.
+
+- Timer-Namen sind innerhalb eines Dienstes eindeutig; Groß- und
+  Kleinschreibung wird nicht unterschieden. Ein doppelter `timer.Start` ist
+  ein Fehler.
+- Jeder in `OnStart` gestartete Timer muss in `OnStop` gestoppt werden.
+- `OnStop` darf keinen Timer stoppen, der nicht in `OnStart` gestartet wurde.
+- `timer.StopAll()` in `OnStop` gilt als vollständige Bereinigung.
+- Timer-Namen in `timer.Start` und `timer.Stop` müssen Zeichenketten-Literale
+  sein; dynamische Namen werden abgelehnt.
+
 ### 4.2 Eigenschaften
 
 Eine `.vbb`-Datei besitzt folgende Eigenschaften:
@@ -335,7 +350,7 @@ Optionale Module müssen mit `#use` aktiviert werden.
 | `picture.*` | `proc.*` | `reg.*` |
 | `service.*` | `sftp.*` | `smtp.*` |
 | `ssh.*` | `string.*` | `template.*` |
-| `kuma.*` | `websocket.*` | |
+| `kuma.*` | `websocket.*` | `password.*` |
 
 Beispiel:
 

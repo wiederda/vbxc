@@ -172,25 +172,6 @@ func (s *Site) servePage(w http.ResponseWriter, r *http.Request, file string) {
 		return
 	}
 
-	entry, err := s.load(file)
-	if entry != nil {
-		defer s.release(entry)
-	}
-	if err != nil {
-		s.logger.Error("Seite fehlerhaft", "page", s.relative(file), "err", err)
-		http.Error(w, "interner Fehler", http.StatusInternalServerError)
-		return
-	}
-	current := entry.page
-	if fragment := requestedFragment(r); fragment != "" {
-		selected, ok := current.fragments[fragment]
-		if !ok {
-			http.NotFound(w, r)
-			return
-		}
-		current = selected
-	}
-
 	req := web.NewRequest()
 	req.Method = r.Method
 	req.Path = r.URL.Path
@@ -220,9 +201,31 @@ func (s *Site) servePage(w http.ResponseWriter, r *http.Request, file string) {
 	ctx := web.NewContext(req, resp)
 	ctx.Secure = req.Secure
 
+	// Der CSRF-Token wird vor dem Laden und Ausführen der Seite geprüft.
+	// Eine abgelehnte Anfrage darf weder Seiten-Code ausführen noch
+	// Session-Daten verändern.
 	if s.csrf && !ctx.CSRFCheck() {
 		http.Error(w, "CSRF-Token fehlt oder ist ungültig", http.StatusForbidden)
 		return
+	}
+
+	entry, err := s.load(file)
+	if entry != nil {
+		defer s.release(entry)
+	}
+	if err != nil {
+		s.logger.Error("Seite fehlerhaft", "page", s.relative(file), "err", err)
+		http.Error(w, "interner Fehler", http.StatusInternalServerError)
+		return
+	}
+	current := entry.page
+	if fragment := requestedFragment(r); fragment != "" {
+		selected, ok := current.fragments[fragment]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		current = selected
 	}
 
 	machine := vm.New()

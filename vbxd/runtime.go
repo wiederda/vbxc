@@ -500,6 +500,10 @@ func (r *Runtime) callLifecycle(name string, timeout time.Duration) error {
 // Das gilt auch über einen Neustart hinweg: Ein Name ist immer nur einmal
 // aktiv, und ein neuer Rückruf beginnt erst nach dem Ende des vorigen.
 
+// timerKey bildet den Schlüssel der Timermap. Timer-Namen werden innerhalb
+// eines Dienstes ohne Beachtung der Groß-/Kleinschreibung verglichen.
+func timerKey(name string) string { return strings.ToLower(name) }
+
 // TimerStart erstellt einen Timer oder aktualisiert einen vorhandenen. Ein
 // erneuter Start erzeugt keinen zweiten Timer, sondern übernimmt das neue
 // Intervall und aktiviert die Auslösung.
@@ -519,10 +523,11 @@ func (r *Runtime) TimerStart(name string, interval time.Duration, oneShot bool) 
 		r.timersMu.Unlock()
 		return errors.New("Dienst wird beendet")
 	}
-	entry, ok := r.timers[name]
+	key := timerKey(name)
+	entry, ok := r.timers[key]
 	if !ok {
 		entry = &timerEntry{name: name, run: make(chan struct{}, 1)}
-		r.timers[name] = entry
+		r.timers[key] = entry
 	} else {
 		r.stopTimerLocked(entry)
 	}
@@ -539,7 +544,7 @@ func (r *Runtime) TimerStart(name string, interval time.Duration, oneShot bool) 
 // damit Restart den Timer später wieder aufnehmen kann.
 func (r *Runtime) TimerStop(name string) error {
 	r.timersMu.Lock()
-	entry, ok := r.timers[name]
+	entry, ok := r.timers[timerKey(name)]
 	if !ok {
 		r.timersMu.Unlock()
 		return fmt.Errorf("Timer '%s' existiert nicht", name)
@@ -574,7 +579,7 @@ func (r *Runtime) TimerRestart(name string) error {
 		r.timersMu.Unlock()
 		return errors.New("Dienst wird beendet")
 	}
-	entry, ok := r.timers[name]
+	entry, ok := r.timers[timerKey(name)]
 	if !ok {
 		r.timersMu.Unlock()
 		return fmt.Errorf("Timer '%s' existiert nicht", name)
@@ -600,7 +605,7 @@ func (r *Runtime) TimerSetInterval(name string, interval time.Duration) error {
 		r.timersMu.Unlock()
 		return errors.New("Dienst wird beendet")
 	}
-	entry, ok := r.timers[name]
+	entry, ok := r.timers[timerKey(name)]
 	if !ok {
 		r.timersMu.Unlock()
 		return fmt.Errorf("Timer '%s' existiert nicht", name)
@@ -625,7 +630,7 @@ func (r *Runtime) TimerSetEnabled(name string, enabled bool) error {
 		r.timersMu.Unlock()
 		return errors.New("Dienst wird beendet")
 	}
-	entry, ok := r.timers[name]
+	entry, ok := r.timers[timerKey(name)]
 	if !ok {
 		r.timersMu.Unlock()
 		return fmt.Errorf("Timer '%s' existiert nicht", name)
@@ -648,7 +653,7 @@ func (r *Runtime) TimerSetEnabled(name string, enabled bool) error {
 func (r *Runtime) TimerExists(name string) bool {
 	r.timersMu.Lock()
 	defer r.timersMu.Unlock()
-	_, ok := r.timers[name]
+	_, ok := r.timers[timerKey(name)]
 	return ok
 }
 
@@ -656,7 +661,7 @@ func (r *Runtime) TimerExists(name string) bool {
 func (r *Runtime) TimerEnabled(name string) (bool, error) {
 	r.timersMu.Lock()
 	defer r.timersMu.Unlock()
-	entry, ok := r.timers[name]
+	entry, ok := r.timers[timerKey(name)]
 	if !ok {
 		return false, fmt.Errorf("Timer '%s' existiert nicht", name)
 	}
@@ -667,7 +672,7 @@ func (r *Runtime) TimerEnabled(name string) (bool, error) {
 func (r *Runtime) TimerInterval(name string) (time.Duration, error) {
 	r.timersMu.Lock()
 	defer r.timersMu.Unlock()
-	entry, ok := r.timers[name]
+	entry, ok := r.timers[timerKey(name)]
 	if !ok {
 		return 0, fmt.Errorf("Timer '%s' existiert nicht", name)
 	}
@@ -767,7 +772,7 @@ func (r *Runtime) runTimer(entry *timerEntry, interval time.Duration, oneShot bo
 func (r *Runtime) markTimerStopped(entry *timerEntry, stop <-chan struct{}) {
 	r.timersMu.Lock()
 	defer r.timersMu.Unlock()
-	current, ok := r.timers[entry.name]
+	current, ok := r.timers[timerKey(entry.name)]
 	if !ok || current != entry || entry.stop != stop {
 		return
 	}

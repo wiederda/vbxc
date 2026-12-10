@@ -427,3 +427,29 @@ Next
   - `outPath`: Optional. Zielpfad (muss ebenfalls `.sql` enden).
 - **Rückgabe:**
   `StrVal` (Bestätigungsmeldung), `ErrorVal` bei Fehler.
+
+---
+
+## Sichere Verwendung und SQL-Injection-Schutz
+
+### Unsicher: String-Verkettung
+
+```vbx
+' Falsch: Benutzereingabe wird direkt in SQL eingesetzt
+sql = "SELECT pfad, hash FROM dateien WHERE typ = '" & typ & "'"
+rows = db.Query("main", sql)
+```
+
+### Sicher: Parametrisierte Abfrage
+
+```vbx
+' Richtig: Wert wird gebunden, nicht in den SQL-Text eingesetzt
+rows = db.QueryParams("main", "SELECT pfad, hash FROM dateien WHERE typ = ?", {typ})
+```
+
+### Datenbankrechte und Zugangsdaten
+
+- Für Anwendungen nur Datenbankkonten mit den tatsächlich benötigten Rechten verwenden (keine administrativen Konten).
+- Zugangsdaten nicht im HTML, in öffentlich erreichbaren Verzeichnissen oder im Repository ablegen.
+- Verbindungszeichenfolgen nur aus geschützten Konfigurationsquellen laden.
+- Datenbankfehler werden serverseitig protokolliert; an den Browser geht nur eine allgemeine Meldung.

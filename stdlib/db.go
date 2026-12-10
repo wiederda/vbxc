@@ -60,12 +60,12 @@ func initDBFunctions() {
 		}
 
 		if err != nil {
-			return valpkg.ErrorVal(driver + " Open Error: " + err.Error())
+			return dbErrorVal("db.Open", err)
 		}
 
 		if err = db.Ping(); err != nil {
 			db.Close()
-			return valpkg.ErrorVal(driver + " Ping failed: " + err.Error())
+			return dbErrorVal("db.Open", err)
 		}
 
 		// In die globalen Maps speichern
@@ -89,7 +89,7 @@ func initDBFunctions() {
 
 		db, driver, err := getConn(alias)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		columns := args[2].Arr
@@ -133,7 +133,7 @@ func initDBFunctions() {
 
 		_, err = db.Exec(sqlText, params...)
 		if err != nil {
-			return valpkg.ErrorVal("Insert failed: " + err.Error())
+			return dbErrorVal("db.Insert", err)
 		}
 
 		return valpkg.BoolVal(true)
@@ -170,18 +170,18 @@ func initDBFunctions() {
 
 		rows, err := src.Query("SELECT * FROM " + quoteIdent(srcDriver, sourceTable))
 		if err != nil {
-			return valpkg.ErrorVal("Lesefehler " + sourceTable + ": " + err.Error())
+			return dbErrorVal("db.CopyTable", err)
 		}
 		defer rows.Close()
 
 		columns, err := rows.Columns()
 		if err != nil {
-			return valpkg.ErrorVal("Spalten konnten nicht gelesen werden: " + err.Error())
+			return dbErrorVal("db.CopyTable", err)
 		}
 
 		columnTypes, err := rows.ColumnTypes()
 		if err != nil {
-			return valpkg.ErrorVal("Spaltentypen konnten nicht gelesen werden: " + err.Error())
+			return dbErrorVal("db.CopyTable", err)
 		}
 
 		colNames := make([]string, len(columns))
@@ -212,13 +212,13 @@ func initDBFunctions() {
 
 		tx, err := dst.Begin()
 		if err != nil {
-			return valpkg.ErrorVal("Transaktion konnte nicht gestartet werden: " + err.Error())
+			return dbErrorVal("db.CopyTable", err)
 		}
 
 		stmt, err := tx.Prepare(sqlText)
 		if err != nil {
 			tx.Rollback()
-			return valpkg.ErrorVal("INSERT Vorbereitung fehlgeschlagen: " + err.Error())
+			return dbErrorVal("db.CopyTable", err)
 		}
 		defer stmt.Close()
 
@@ -235,7 +235,7 @@ func initDBFunctions() {
 
 			if err := rows.Scan(scan...); err != nil {
 				tx.Rollback()
-				return valpkg.ErrorVal("Lesefehler: " + err.Error())
+				return dbErrorVal("db.CopyTable", err)
 			}
 
 			params := make([]any, len(values))
@@ -251,7 +251,7 @@ func initDBFunctions() {
 
 			if _, err := stmt.Exec(params...); err != nil {
 				tx.Rollback()
-				return valpkg.ErrorVal("Insert Fehler: " + err.Error())
+				return dbErrorVal("db.CopyTable", err)
 			}
 
 			count++
@@ -259,11 +259,11 @@ func initDBFunctions() {
 
 		if err := rows.Err(); err != nil {
 			tx.Rollback()
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		if err := tx.Commit(); err != nil {
-			return valpkg.ErrorVal("Commit fehlgeschlagen: " + err.Error())
+			return dbErrorVal("db.CopyTable", err)
 		}
 
 		return valpkg.NumVal(float64(count))
@@ -292,7 +292,7 @@ func initDBFunctions() {
 			)
 
 			if err != nil {
-				return valpkg.ErrorVal(err.Error())
+				return dbErrorVal("db", err)
 			}
 
 			return valpkg.Value{
@@ -335,7 +335,7 @@ func initDBFunctions() {
 				)
 
 				if err != nil {
-					return valpkg.ErrorVal(err.Error())
+					return dbErrorVal("db", err)
 				}
 
 				result = append(result, valpkg.Value{
@@ -387,7 +387,7 @@ func initDBFunctions() {
 
 		conn, driver, err := getConn(alias)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		var sqlText string
@@ -405,7 +405,7 @@ func initDBFunctions() {
 
 		_, err = conn.Exec(sqlText)
 		if err != nil {
-			return valpkg.ErrorVal("ClearTable Fehler: " + err.Error())
+			return dbErrorVal("db.ClearTable", err)
 		}
 
 		return valpkg.BoolVal(true)
@@ -416,25 +416,24 @@ func initDBFunctions() {
 		dbName := args[1].Str
 		targetPath := args[2].Str
 
+		if len(args) < 3 {
+			return valpkg.ErrorVal("db.Backup(alias, dbName, targetPath) benötigt 3 Argumente")
+		}
+
 		db, ok := connections[alias]
 		if !ok {
 			return valpkg.ErrorVal("Alias nicht gefunden")
 		}
 		driver := drivers[alias]
 
-		var query string
-		switch driver {
-		case "mssql", "sqlserver":
-			query = fmt.Sprintf("BACKUP DATABASE [%s] TO DISK = '%s' WITH FORMAT", dbName, targetPath)
-		case "sqlite", "sqlite3":
-			query = fmt.Sprintf("VACUUM INTO '%s'", targetPath)
-		default:
-			return valpkg.ErrorVal("Backup via SQL für " + driver + " nicht möglich.")
+		query, err := backupStatement(driver, dbName, targetPath)
+		if err != nil {
+			return dbSyncError("db.Backup", err)
 		}
 
-		_, err := db.Exec(query)
+		_, err = db.Exec(query)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db.Backup", err)
 		}
 		return valpkg.BoolVal(true)
 	})
@@ -499,12 +498,12 @@ func initDBFunctions() {
 		// Verbindung über Alias holen
 		db, _, err := getConn(alias)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		rows, err := db.Query(query)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db.Query", err)
 		}
 		defer rows.Close()
 
@@ -577,7 +576,7 @@ func initDBFunctions() {
 
 		db, driver, err := getConn(alias)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		// '?' im Template durch dialektspezifische Platzhalter ersetzen
@@ -609,7 +608,7 @@ func initDBFunctions() {
 
 		rows, err := db.Query(finalSQL.String(), goParams...)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db.QueryParams", err)
 		}
 		defer rows.Close()
 
@@ -671,12 +670,12 @@ func initDBFunctions() {
 		}
 		db, _, err := getConn(args[0].Str)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		rows, err := db.Query(args[1].Str)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 		return sqlToArr2D(rows)
 	})
@@ -844,7 +843,7 @@ func initDBFunctions() {
 
 		db, driver, err := getConn(alias)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		if !isSafeDBName(table) || !isSafeDBName(col) || !isSafeDBName(wCol) {
@@ -871,7 +870,7 @@ func initDBFunctions() {
 
 		_, err = db.Exec(query, blobData, wVal)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 		return valpkg.BoolVal(true)
 	})
@@ -889,7 +888,7 @@ func initDBFunctions() {
 
 		db, driver, err := getConn(alias)
 		if err != nil {
-			return valpkg.StrVal("error: " + err.Error())
+			return valpkg.StrVal(dbErrorText("db.GetBlob", err))
 		}
 
 		// Sicherheits-Check (nutzt deine existierende Funktion)
@@ -903,11 +902,11 @@ func initDBFunctions() {
 		// Dialekt-Anpassung
 		switch driver {
 		case "mssql", "sqlserver":
-			query = fmt.Sprintf("SELECT [%s] FROM [%s] WHERE [%s] = @p1", column, table, whereCol)
+			query = fmt.Sprintf("SELECT %s FROM %s WHERE %s = @p1", quoteIdent(driver, column), quoteIdent(driver, table), quoteIdent(driver, whereCol))
 		case "postgres", "pg":
-			query = fmt.Sprintf("SELECT \"%s\" FROM \"%s\" WHERE \"%s\" = $1", column, table, whereCol)
+			query = fmt.Sprintf("SELECT %s FROM %s WHERE %s = $1", quoteIdent(driver, column), quoteIdent(driver, table), quoteIdent(driver, whereCol))
 		default: // sqlite, mysql
-			query = fmt.Sprintf("SELECT [%s] FROM [%s] WHERE [%s] = ?", column, table, whereCol)
+			query = fmt.Sprintf("SELECT %s FROM %s WHERE %s = ?", quoteIdent(driver, column), quoteIdent(driver, table), quoteIdent(driver, whereCol))
 		}
 
 		err = db.QueryRow(query, whereVal).Scan(&data)
@@ -915,7 +914,7 @@ func initDBFunctions() {
 			if err == sql.ErrNoRows {
 				return valpkg.StrVal("") // Oder valpkg.NullVal, falls kein Datensatz gefunden wurde
 			}
-			return valpkg.StrVal("error: " + err.Error())
+			return valpkg.StrVal(dbErrorText("db.GetBlob", err))
 		}
 
 		// Rückgabe als Base64 (identisch zu deinem Original)
@@ -1105,7 +1104,7 @@ func initDBFunctions() {
 		// 1. Verbindung holen (Alias wurde vorher per Open gesetzt)
 		db, driver, err := getConn(alias)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		// 2. Batch-Splitting je nach Driver
@@ -1132,7 +1131,7 @@ func initDBFunctions() {
 				if t := strings.TrimSpace(b); t != "" {
 					res, err := executeSQL(db, t) // Direkt auf DB
 					if err != nil {
-						return valpkg.ErrorVal(err.Error())
+						return dbErrorVal("db", err)
 					}
 					finalResults = append(finalResults, res)
 				}
@@ -1145,7 +1144,7 @@ func initDBFunctions() {
 					res, err := executeSQL(tx, t) // Auf Transaktion
 					if err != nil {
 						tx.Rollback()
-						return valpkg.ErrorVal(err.Error())
+						return dbErrorVal("db", err)
 					}
 					finalResults = append(finalResults, res)
 				}
@@ -1171,7 +1170,7 @@ func initDBFunctions() {
 
 		db, driver, err := getConn(alias)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		// '?' im Template durch dialektspezifische Platzhalter ersetzen,
@@ -1204,7 +1203,7 @@ func initDBFunctions() {
 
 		_, err = db.Exec(finalSQL.String(), goParams...)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		return valpkg.BoolVal(true)
@@ -1291,12 +1290,12 @@ func initDBFunctions() {
 
 		db, driver, err := getConn(alias)
 		if err != nil {
-			return valpkg.ErrorVal(err.Error())
+			return dbErrorVal("db", err)
 		}
 
 		sqlContent, err := readSQLFile(path)
 		if err != nil {
-			return valpkg.ErrorVal("read error: " + err.Error())
+			return dbErrorVal("db.ExecFile", err)
 		}
 
 		// --- 1. WEICHE FÜR MANUELLE TRANSAKTIONEN ---
@@ -1319,7 +1318,7 @@ func initDBFunctions() {
 		if !hasManualTx {
 			tx, err = db.Begin()
 			if err != nil {
-				return valpkg.ErrorVal("tx error: " + err.Error())
+				return dbErrorVal("db.ExecFile", err)
 			}
 			runner = tx
 		}
@@ -1337,7 +1336,7 @@ func initDBFunctions() {
 				if tx != nil {
 					tx.Rollback()
 				}
-				return valpkg.ErrorVal("Fehler im SQL-Abschnitt: " + err.Error() + "\nBatch: " + batch)
+				return dbErrorVal("db.ExecFile", err)
 			}
 
 			if resVal.Kind != valpkg.KindNull {
@@ -1351,7 +1350,7 @@ func initDBFunctions() {
 				tx.Rollback()
 			} else {
 				if err := tx.Commit(); err != nil {
-					return valpkg.ErrorVal("commit error: " + err.Error())
+					return dbErrorVal("db.ExecFile", err)
 				}
 			}
 		}
@@ -1385,7 +1384,7 @@ func initDBFunctions() {
 		// 2. Datei einlesen
 		content, err := os.ReadFile(path)
 		if err != nil {
-			return valpkg.ErrorVal("Datei konnte nicht gelesen werden: " + err.Error())
+			return dbErrorVal("db.OptimizeFile", err)
 		}
 
 		// 3. Optimierung anwenden
@@ -1403,7 +1402,7 @@ func initDBFunctions() {
 		// 5. Speichern
 		err = os.WriteFile(targetPath, []byte(optimized), 0644)
 		if err != nil {
-			return valpkg.ErrorVal("Datei konnte nicht gespeichert werden: " + err.Error())
+			return dbErrorVal("db.OptimizeFile", err)
 		}
 
 		return valpkg.StrVal("Erfolgreich optimiert: " + targetPath)

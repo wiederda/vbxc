@@ -52,12 +52,14 @@ func (c *Context) CSRFField() string {
 	return `<input type="hidden" name="` + CSRFFieldName + `" value="` + token + `">`
 }
 
-// CSRFRequestToken liest den Token aus Formular, Query oder Header.
+// CSRFRequestToken liest den Token aus dem Formular-Body oder dem
+// CSRF-Header. Query-Parameter werden bewusst nicht ausgewertet: Ein Token in
+// der URL könnte über Verweise, Protokolle oder Logs weitergegeben werden.
 func (r *Request) CSRFRequestToken() string {
 	if r == nil {
 		return ""
 	}
-	if token := strings.TrimSpace(r.FieldValue(CSRFFieldName)); token != "" {
+	if token := strings.TrimSpace(r.FormValue(CSRFFieldName)); token != "" {
 		return token
 	}
 	return strings.TrimSpace(r.Header(CSRFHeaderName))

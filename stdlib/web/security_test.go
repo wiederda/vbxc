@@ -66,6 +66,56 @@ func TestCSRFHeader(t *testing.T) {
 	}
 }
 
+func TestCSRFQueryTokenIsRejected(t *testing.T) {
+	req := NewRequest()
+	ctx := NewContext(req, NewResponse())
+	token := ctx.CSRFToken()
+
+	req.Method = "POST"
+	req.Query = url.Values{CSRFFieldName: {token}}
+	req.Form = url.Values{}
+	if ctx.CSRFValid() {
+		t.Error("CSRF-Token aus dem Query-String wurde akzeptiert")
+	}
+	if ctx.CSRFCheck() {
+		t.Error("CSRFCheck akzeptierte einen Token nur aus dem Query-String")
+	}
+}
+
+func TestCSRFMethods(t *testing.T) {
+	req := NewRequest()
+	ctx := NewContext(req, NewResponse())
+	_ = ctx.CSRFToken()
+
+	for _, method := range []string{"GET", "HEAD", "OPTIONS", "TRACE"} {
+		req.Method = method
+		if !ctx.CSRFCheck() {
+			t.Errorf("%s ohne Token wurde abgelehnt", method)
+		}
+	}
+	for _, method := range []string{"POST", "PUT", "PATCH", "DELETE"} {
+		req.Method = method
+		if ctx.CSRFCheck() {
+			t.Errorf("%s ohne Token wurde akzeptiert", method)
+		}
+	}
+}
+
+func TestCSRFTokensAreSessionBound(t *testing.T) {
+	firstReq := NewRequest()
+	first := NewContext(firstReq, NewResponse()).CSRFToken()
+
+	secondReq := NewRequest()
+	second := NewContext(secondReq, NewResponse()).CSRFToken()
+
+	if first == "" || second == "" {
+		t.Fatal("CSRFToken ist leer")
+	}
+	if first == second {
+		t.Error("verschiedene Sessions besitzen dasselbe CSRF-Token")
+	}
+}
+
 func TestRegenerateSessionKeepsValues(t *testing.T) {
 	req := NewRequest()
 	ctx := NewContext(req, NewResponse())

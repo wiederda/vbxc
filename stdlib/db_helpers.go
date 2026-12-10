@@ -7,7 +7,9 @@ package stdlib
 import (
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"regexp"
 	"strings"
@@ -38,6 +40,74 @@ func dbIsTruthy(v valpkg.Value) bool {
 		return v.Obj != nil && len(v.Obj.Fields) != 0
 	default:
 		return false
+	}
+}
+
+// dbValidationError kennzeichnet Fehler, die aus einer sicheren
+// Eingabeprüfung stammen und deshalb an den Aufrufer weitergegeben werden
+// dürfen. Technische Datenbankfehler werden dagegen nur protokolliert.
+type dbValidationError string
+
+func (e dbValidationError) Error() string { return string(e) }
+
+func dbValidatef(format string, args ...any) error {
+	return dbValidationError(fmt.Sprintf(format, args...))
+}
+
+// dbLogError protokolliert technische Datenbankfehler serverseitig.
+func dbLogError(operation string, err error) {
+	slog.Error("Datenbankfehler", "operation", operation, "err", err)
+}
+
+// dbErrorVal liefert einen verständlichen Fehlerwert, ohne interne Details
+// wie SQL, Verbindungsdaten oder Dateipfade an den VBX-Code weiterzugeben.
+func dbErrorVal(operation string, err error) valpkg.Value {
+	dbLogError(operation, err)
+	return valpkg.ErrorVal(operation + ": Datenbankfehler")
+}
+
+// dbErrorText ist die String-Variante für Funktionen, die Fehler als Text
+// zurückgeben (z. B. db.GetBlob).
+func dbErrorText(operation string, err error) string {
+	dbLogError(operation, err)
+	return "Fehler: Datenbankfehler"
+}
+
+// dbSyncError gibt sichere Prüffehler weiter und protokolliert technische
+// Fehler nur serverseitig.
+func dbSyncError(operation string, err error) valpkg.Value {
+	var validation dbValidationError
+	if errors.As(err, &validation) {
+		return valpkg.ErrorVal(validation.Error())
+	}
+	return dbErrorVal(operation, err)
+}
+
+// sqlStringLiteral setzt einen Wert als SQL-Zeichenkettenliteral. Einfache
+// Anführungszeichen werden verdoppelt, damit der Wert die SQL-Struktur nicht
+// verändern kann.
+func sqlStringLiteral(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+}
+
+// backupStatement liefert das dialektspezifische Backup-Statement. Der
+// Datenbankname wird als sicherer Bezeichner geprüft, der Zielpfad als
+// Zeichenkettenliteral escaped.
+func backupStatement(driver, dbName, targetPath string) (string, error) {
+	switch driver {
+	case "mssql", "sqlserver":
+		if !isSafeDBName(dbName) {
+			return "", dbValidatef("ungültiger Datenbankname")
+		}
+		return fmt.Sprintf(
+			"BACKUP DATABASE %s TO DISK = %s WITH FORMAT",
+			quoteIdent(driver, dbName),
+			sqlStringLiteral(targetPath),
+		), nil
+	case "sqlite", "sqlite3":
+		return fmt.Sprintf("VACUUM INTO %s", sqlStringLiteral(targetPath)), nil
+	default:
+		return "", dbValidatef("Backup via SQL für %s nicht möglich", driver)
 	}
 }
 
@@ -93,9 +163,9 @@ type SQLRunner interface {
 func quoteIdent(driver, name string) string {
 	switch driver {
 	case "postgres", "pg":
-		return `"` + name + `"`
+		return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
 	default: // mssql, sqlserver, sqlite, sqlite3
-		return "[" + name + "]"
+		return "[" + strings.ReplaceAll(name, "]", "]]") + "]"
 	}
 }
 
@@ -928,7 +998,7 @@ func getListColumnsSQL(driver, table string) (string, []interface{}) {
 	case "postgres", "pg":
 		return "SELECT column_name FROM information_schema.columns WHERE table_name = $1 ORDER BY ordinal_position", []interface{}{table}
 	case "sqlite", "sqlite3":
-		return fmt.Sprintf("PRAGMA table_info([%s])", table), nil // SQLite nutzt PRAGMA statt SELECT
+		return "PRAGMA table_info(" + quoteIdent(driver, table) + ")", nil // SQLite nutzt PRAGMA statt SELECT
 	}
 	return "", nil
 }

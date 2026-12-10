@@ -370,6 +370,31 @@ func TestTimerLifecycleAPI(t *testing.T) {
 	}
 }
 
+// TestTimerNamesAreCaseInsensitive prüft, dass Timer-Namen innerhalb eines
+// Dienstes ohne Beachtung der Groß-/Kleinschreibung verglichen werden.
+func TestTimerNamesAreCaseInsensitive(t *testing.T) {
+	rt := newTimerRuntime(t)
+
+	if err := rt.TimerStart("Tick", time.Hour, false); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if !rt.TimerExists("tick") {
+		t.Fatal("Timer wurde unter anderer Schreibweise nicht gefunden")
+	}
+	if err := rt.TimerSetInterval("TICK", 2*time.Hour); err != nil {
+		t.Fatalf("SetInterval: %v", err)
+	}
+	if d, err := rt.TimerInterval("tick"); err != nil || d != 2*time.Hour {
+		t.Fatalf("Interval: %s, %v", d, err)
+	}
+	if err := rt.TimerStop("tIcK"); err != nil {
+		t.Fatalf("Stop: %v", err)
+	}
+	if ok, err := rt.TimerEnabled("Tick"); err != nil || ok {
+		t.Fatalf("Enabled nach Stop: %v, %v", ok, err)
+	}
+}
+
 // TestTimerAPIEndToEnd prüft die Timer-Funktionen aus VBX heraus: Status,
 // Intervalländerung, Stop, Restart und StopAll.
 func TestTimerAPIEndToEnd(t *testing.T) {

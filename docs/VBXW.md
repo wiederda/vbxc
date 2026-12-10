@@ -273,6 +273,17 @@ Dokumentenverzeichnis oder TLS gibt es nicht.
 }
 ```
 
+Ein vollständiges, lauffähiges Beispiel liegt unter `beispiele/vbxw-demo/`.
+Es enthält eine Startseite, einen Session-Zähler, eine Teilaktualisierung per
+Fragment/AJAX, ein Kontaktformular mit Validierung, gemeinsame Partials und ein
+statisches Stylesheet. Start aus dem Repository-Stamm:
+
+```bash
+go run ./cmd/vbxw -config beispiele/vbxw-demo/config.json
+```
+
+Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
+
 ### 4.2 Bereiche
 
 | Bereich | Einstellung | Bedeutung |
@@ -285,7 +296,7 @@ Dokumentenverzeichnis oder TLS gibt es nicht.
 | `server.tls` | `key` | Private Schlüsseldatei (PEM) |
 | `session` | `timeout` | Lebensdauer einer Session |
 | `request` | `max_body` | Maximale Größe des Request-Bodys in Bytes |
-| `request` | `csrf` | CSRF-Prüfung aktivieren |
+| `request` | `csrf` | Zentrale CSRF-Prüfung für `POST`, `PUT`, `PATCH` und `DELETE` aktivieren |
 | `shutdown` | `timeout` | Frist für geordnetes Beenden |
 | `logging` | `level` | `debug`, `info`, `warning` oder `error` |
 
@@ -500,9 +511,20 @@ diese Plattform.
 - Der VBX-Code einer Seite läuft mit denselben Rechten wie der Serverprozess
   und kann die Standardmodule (etwa `file.*`) verwenden. Seiten sind deshalb
   vertrauenswürdiger Anwendungscode, kein fremder Inhalt.
-- CSRF-Schutz, Upload-Absicherung und Session-Cookies sind vorhanden;
-  Authentifizierung und eine weitergehende Begrenzung des Dateizugriffs sind
-  nicht Bestandteil der aktuellen Ausbaustufe.
+- CSRF-Schutz: `request.csrf: true` aktiviert die zentrale Prüfung für
+  `POST`, `PUT`, `PATCH` und `DELETE`; `GET`, `HEAD` und `OPTIONS` sind
+  ausgenommen. Formulare geben den sessiongebundenen Token mit
+  `web.CSRFField()` aus, AJAX nutzt den Header `X-CSRF-Token`. Fehlende oder
+  ungültige Tokens werden vor der Seitenausführung mit `403` abgelehnt;
+  Tokens aus Query-Parametern werden nicht akzeptiert.
+- Upload-Absicherung und Session-Cookies sind vorhanden; Authentifizierung und
+  eine weitergehende Begrenzung des Dateizugriffs sind nicht Bestandteil der
+  aktuellen Ausbaustufe.
+- Passwörter werden mit dem optionalen Modul `password` als Argon2id-Hashes
+  gespeichert (individuelles Salt, Standard 64 MiB/3/4, PHC-Format).
+  `password.Verify` prüft zeitkonstant, `password.NeedsRehash` erkennt
+  veraltete Parameter. Passwörter und Hashes gehören nicht in Logs, HTML,
+  URLs oder Fehlermeldungen. Eine Login-Funktion ist nicht implementiert.
 
 ## 8. Tests
 
@@ -529,13 +551,16 @@ diese Plattform.
   Zeilenzuordnung, `#use`, abgelehntes `api`-Modul, statische Dateien,
   `index.html`, `404`/`405`, `HEAD` mit `Content-Length`, leere Seite,
   Neuladen nach Dateiänderung, Body-Limit, Includes/Partials,
-  Formularelemente mit Validierung sowie Fragmente und Ereignisdaten.
+  Formularelemente mit Validierung, CSRF-Schutz mit Session-Bindung,
+  Query-Ablehnung, deaktiviertem Modus sowie Fragmente und Ereignisdaten.
 - `stdlib/web`: Kontext je Anfrage, Wiederherstellung des vorherigen Zustands
   und serialisierte Ausführung bei parallelen Aufrufen, Formularelemente,
-  Escaping, Auswahllisten, Mehrfachwerte, Validierungsregeln sowie
-  Ereignis- und AJAX-Erkennung.
+  Escaping, Auswahllisten, Mehrfachwerte, Validierungsregeln, CSRF-Token und
+  -Methoden sowie Ereignis- und AJAX-Erkennung.
 - `stdlib`: Registrierung und Verhalten der `web.*`-Builtins mit und ohne
-  Webserver-Kontext, Formularbindung, Validierung und Ereignisse.
+  Webserver-Kontext, Formularbindung, Validierung und Ereignisse; Argon2id
+  hashen/verifizieren, individuelles Salt, Parameter auslesen, `NeedsRehash`,
+  ungültige Eingaben und keine Passwortausgabe in Logs.
 
 ## 9. Stand der Entwicklungsphasen
 
@@ -563,3 +588,4 @@ diese Plattform.
 - Docker-Image und `compose.yaml` sind vorhanden, wurden aber noch nicht auf einer Docker-Installation gebaut und betrieben. Offen sind der praktische Nachweis von JIT unter dem Standard-Sicherheitsprofil, Healthcheck, TLS über Compose, Persistenz und SIGTERM-Shutdown.
 - TLS: Zertifikatsdateien werden beim Start geprüft und geladen; automatische Erneuerung, HSTS und erweiterte TLS-Optionen fehlen.
 - HTML-Escaping: bereits vorhanden via `html/template`.
+- Secure-Kennzeichnung vertraulicher Variablen (`Secure Dim`): untersucht, aber nicht implementiert; Bericht und Architekturentscheidung in [Secure-Kennzeichnung in VBXW.md](<../Secure-Kennzeichnung in VBXW.md>).

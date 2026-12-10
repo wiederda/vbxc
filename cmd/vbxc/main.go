@@ -345,6 +345,13 @@ func parseFile(path string) []ast.Stmt {
 }
 
 func compileFile(path string) *bytecode.Chunk {
+	chunk, _ := compileFileWithStmts(path)
+	return chunk
+}
+
+// compileFileWithStmts liefert zusätzlich den AST. Der Service-Build prüft
+// daran die Timer-Regeln, bevor eine VBB-Datei angelegt wird.
+func compileFileWithStmts(path string) (*bytecode.Chunk, []ast.Stmt) {
 	if err := checkSourceFile(path); err != nil {
 		die(err)
 	}
@@ -358,7 +365,7 @@ func compileFile(path string) *bytecode.Chunk {
 		die(err)
 	}
 	chunk.Modules = modules
-	return chunk
+	return chunk, stmts
 }
 
 // loadRunChunk liest eine .vbb-Datei (Bytecode oder Maschinencode).
@@ -486,12 +493,20 @@ func build(args []string) {
 	if samePath {
 		die(fmt.Errorf("Zieldatei darf die Quelldatei nicht überschreiben: %s", in))
 	}
-	chunk := compileFile(in)
+	chunk, stmts := compileFileWithStmts(in)
 	mode, err := runtimeModeDuringBuild(chunk, serviceMode, interactiveMode)
 	if err != nil {
 		die(fmt.Errorf("%s: %w", in, err))
 	}
 	chunk.Mode = mode
+	// Timer-Definitionen werden nur im Dienstbetrieb statisch geprüft. Die
+	// Prüfung läuft vor dem Anlegen der Zieldatei, damit ein fehlerhaftes
+	// Programm keine unvollständige VBB hinterlässt.
+	if mode == bytecode.ModeService {
+		if err := compiler.ValidateServiceTimers(stmts); err != nil {
+			die(err)
+		}
+	}
 	if mode == bytecode.ModeService && !serviceMode {
 		fmt.Fprintf(os.Stderr, "Hinweis: %s definiert OnStart und OnStop und wird als Dienstprogramm gebaut (Modus %s).\n", in, bytecode.ModeService)
 	}

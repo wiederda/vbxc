@@ -40,6 +40,10 @@ Fehlt beides, protokolliert VBXD eine Warnung und lässt den Timer weiterlaufen.
   aktiviert. Läuft noch ein Rückruf dieses Namens, wird er nicht unterbrochen;
   der neue Rückruf beginnt erst nach dessen Ende. Ein Timer läuft damit im
   selben Dienst nie zweimal gleichzeitig unter demselben Namen.
+  **Beim Bauen** darf `timer.Start` für denselben Namen nur einmal im
+  Dienstprogramm vorkommen; ein zweiter Aufruf ist ein Compilerfehler. Zum
+  späteren Ändern des Intervalls dienen `timer.SetInterval` und
+  `timer.Restart`.
 - **Parameter:**
   - `name`: Eindeutiger Name des Timers.
   - `intervalMs`: Intervall in Millisekunden, muss größer als 0 sein.
@@ -170,6 +174,30 @@ Fehlt beides, protokolliert VBXD eine Warnung und lässt den Timer weiterlaufen.
   `NumVal(0)` oder Fehlerwert.
 
 ---
+
+## Prüfung beim Kompilieren
+
+`vbxc build` prüft Timer-Definitionen im Service-Modus bereits vor dem
+Erzeugen der `.vbb`-Datei. Ein Verstoß beendet den Build mit Fehlercode und
+nennt Quelldatei sowie Zeile; es wird keine VBB-Datei angelegt.
+
+Geprüft werden:
+
+- Timer-Namen müssen innerhalb eines Dienstes eindeutig sein. Der Vergleich
+  ignoriert Groß- und Kleinschreibung. Auch ein zweiter identischer
+  `timer.Start`-Aufruf ist ein Fehler.
+- Jeder in `OnStart` gestartete Timer muss in `OnStop` über `timer.Stop`
+  gestoppt werden.
+- `OnStop` darf keinen Timer stoppen, der nicht in `OnStart` gestartet wurde.
+- `timer.StopAll()` in `OnStop` gilt als vollständige Bereinigung aller in
+  `OnStart` gestarteten Timer; einzelne `timer.Stop`-Aufrufe sind dann nicht
+  erforderlich.
+- Der Timer-Name in `timer.Start` und `timer.Stop` muss ein
+  Zeichenketten-Literal sein. Dynamische Namen lassen sich nicht statisch auf
+  Eindeutigkeit und Start/Stop-Zuordnung prüfen und werden abgelehnt.
+
+Die Laufzeit vergleicht Timer-Namen ebenfalls ohne Beachtung der
+Groß-/Kleinschreibung.
 
 ## Verhalten im Dienst
 
