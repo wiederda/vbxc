@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"vbxc/stdlib"
 	"vbxc/stdlib/web"
 	"vbxc/vbxw/internal/files"
 	"vbxc/vm"
@@ -230,11 +231,30 @@ func (s *Site) servePage(w http.ResponseWriter, r *http.Request, file string) {
 
 	machine := vm.New()
 	machine.SetJIT(current.prog)
+	secrets := beginRequestSecrets(ctx)
+	defer endRequestSecrets(ctx)
+	machine.Out = secureOutputWriter{
+		target: stdlib.OutputWriter(os.Stdout),
+		store:  secrets,
+		logger: s.logger,
+		page:   s.relative(file),
+	}
 	err = web.Serve(ctx, func() error {
 		return machine.Run(current.chunk)
 	})
 	if err != nil {
-		s.reportRuntimeError(r, file, current, err)
+		s.reportRuntimeError(r, file, current, err, secrets)
+		http.Error(w, "interner Fehler", http.StatusInternalServerError)
+		return
+	}
+	if channel := secrets.responseLeak(resp); channel != "" {
+		// Die Antwort ist vollständig gepuffert und wurde noch nicht
+		// übertragen. Sie wird deshalb komplett verworfen.
+		s.logger.Error("Sicherheitsverstoß: vertraulicher Wert in der Antwort blockiert",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"page", s.relative(file),
+			"channel", channel)
 		http.Error(w, "interner Fehler", http.StatusInternalServerError)
 		return
 	}
@@ -372,7 +392,7 @@ func (s *Site) closeEntry(entry *cacheEntry) {
 }
 
 // reportRuntimeError protokolliert einen Laufzeitfehler mit Seitenzeile.
-func (s *Site) reportRuntimeError(r *http.Request, file string, compiled *page, err error) {
+func (s *Site) reportRuntimeError(r *http.Request, file string, compiled *page, err error, secrets *secretStore) {
 	var scriptErr *vm.ScriptError
 	if errors.As(err, &scriptErr) {
 		ref := originalSource(compiled.lineMap, scriptErr.Line)
@@ -381,11 +401,19 @@ func (s *Site) reportRuntimeError(r *http.Request, file string, compiled *page, 
 			scriptErr.File = ref.file
 		}
 	}
+	message, redacted := secrets.redact(err.Error())
 	s.logger.Error("Anfrage fehlgeschlagen",
 		"method", r.Method,
 		"path", r.URL.Path,
 		"page", s.relative(file),
-		"err", err)
+		"err", message)
+	if redacted {
+		s.logger.Error("Sicherheitsverstoß: vertraulicher Wert im Fehlerprotokoll redigiert",
+			"method", r.Method,
+			"path", r.URL.Path,
+			"page", s.relative(file),
+			"channel", "error-log")
+	}
 }
 
 // relative liefert den Pfad einer Datei relativ zum freigegebenen Verzeichnis.

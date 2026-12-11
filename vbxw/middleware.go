@@ -4,7 +4,10 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"runtime/debug"
+	"sort"
+	"strings"
 	"time"
 )
 
@@ -52,7 +55,7 @@ func LogRequests(logger *slog.Logger) Middleware {
 			next.ServeHTTP(recorder, r)
 			logger.Info("Anfrage",
 				"method", r.Method,
-				"path", r.URL.RequestURI(),
+				"path", redactedRequestURI(r.URL),
 				"status", recorder.status,
 				"bytes", recorder.bytes,
 				"duration", time.Since(start),
@@ -71,6 +74,60 @@ func clientIP(remote string) string {
 		return remote
 	}
 	return host
+}
+
+// redactedRequestURI maskiert vertrauliche Query-Parameter für das
+// Zugriffsprotokoll. Die Werte werden nicht gespeichert; der Parametername
+// bleibt erkennbar.
+func redactedRequestURI(u *url.URL) string {
+	if u == nil {
+		return ""
+	}
+	if u.RawQuery == "" {
+		return u.RequestURI()
+	}
+	values := u.Query()
+	names := make([]string, 0, len(values))
+	for name := range values {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	changed := false
+	for _, name := range names {
+		if sensitiveQueryName(name) {
+			parts = append(parts, url.QueryEscape(name)+"=***")
+			changed = true
+			continue
+		}
+		for _, value := range values[name] {
+			parts = append(parts, url.QueryEscape(name)+"="+url.QueryEscape(value))
+		}
+	}
+	path := u.EscapedPath()
+	if path == "" {
+		path = "/"
+	}
+	if !changed {
+		return u.RequestURI()
+	}
+	return path + "?" + strings.Join(parts, "&")
+}
+
+// sensitiveQueryName erkennt Parameter, deren Werte nicht im Klartext in ein
+// Protokoll gelangen sollen. Die Liste ist bewusst konservativ und deckt die
+// üblichen Passwort-, Token- und Schlüsselnamen ab.
+func sensitiveQueryName(name string) bool {
+	lower := strings.ToLower(name)
+	for _, marker := range []string{
+		"pass", "pwd", "secret", "token",
+		"api_key", "apikey", "access_key", "private_key",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 // responseRecorder merkt sich Status und Größe der Antwort.

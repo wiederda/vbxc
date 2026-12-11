@@ -22,7 +22,6 @@ import (
 	"vbxc/host"
 	"vbxc/jit"
 	"vbxc/value"
-	"vbxc/vbxd/api"
 	"vbxc/vbxd/logging"
 	"vbxc/vm"
 )
@@ -91,7 +90,7 @@ type Runtime struct {
 	builtinModuleMu sync.Map // Modulname -> *sync.Mutex
 
 	apiMu      sync.Mutex
-	api        *api.Server
+	api        APIServer
 	apiPending *host.APIResponse
 	pendingMu  sync.Mutex
 
@@ -885,7 +884,11 @@ func (r *Runtime) APIStart() error {
 	r.apiMu.Lock()
 	defer r.apiMu.Unlock()
 	if r.api == nil {
-		r.api = r.newAPIServer()
+		srv, err := r.newAPIServer()
+		if err != nil {
+			return err
+		}
+		r.api = srv
 	}
 	if r.api.Started() {
 		return errors.New("HTTP-Server läuft bereits")
@@ -930,7 +933,11 @@ func (r *Runtime) APIRoute(method, path, handler string, requireAuth bool) error
 	r.apiMu.Lock()
 	defer r.apiMu.Unlock()
 	if r.api == nil {
-		r.api = r.newAPIServer()
+		srv, err := r.newAPIServer()
+		if err != nil {
+			return err
+		}
+		r.api = srv
 	}
 	return r.api.Route(method, path, handler, requireAuth)
 }
@@ -964,12 +971,16 @@ func (r *Runtime) ServiceControlAllowed(action, name string) error {
 	return fmt.Errorf("Dienst %q ist für %q nicht freigegeben", name, strings.ToLower(strings.TrimSpace(action)))
 }
 
-func (r *Runtime) newAPIServer() *api.Server {
+func (r *Runtime) newAPIServer() (APIServer, error) {
+	factory := getAPIFactory()
+	if factory == nil {
+		return nil, ErrAPIUnavailable
+	}
 	// Ein direkt gesetzter Legacy-Schlüssel (api.api_key) aktiviert die
 	// Prüfung ebenfalls, damit eine bestehende Konfiguration nicht
 	// ungeschützt weiterläuft.
 	authEnabled := r.cfg.API.Authentication.Enabled || r.cfg.EffectiveAPIKey() != ""
-	return api.New(api.Config{
+	return factory(APIServerConfig{
 		Bind:           r.cfg.API.Bind,
 		APIKey:         r.cfg.EffectiveAPIKey(),
 		AuthEnabled:    authEnabled,
@@ -978,8 +989,9 @@ func (r *Runtime) newAPIServer() *api.Server {
 		AllowedMethods: r.cfg.API.AllowedMethods,
 		MaxBodyBytes:   r.cfg.API.MaxBodyBytes,
 		AccessCheck:    r.apiAccessAllowed,
-		ReadAllowed:    &r.cfg.API.Permissions.Read,
-	}, r.log, r.handleAPI)
+		ReadAllowed:    r.cfg.API.Permissions.Read,
+		Handler:        r.handleAPI,
+	}, r.log), nil
 }
 
 // apiAccessAllowed ruft die optionale VBX-Funktion OnAccess(ip) auf. Fehlt

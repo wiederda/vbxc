@@ -395,10 +395,10 @@ func TestLoadCorruptFile(t *testing.T) {
 
 func TestClientIP(t *testing.T) {
 	cases := map[string]string{
-		"127.0.0.1:5000":  "127.0.0.1",
-		"[::1]:5000":      "::1",
-		"ohne-port":       "ohne-port",
-		"":                "",
+		"127.0.0.1:5000": "127.0.0.1",
+		"[::1]:5000":     "::1",
+		"ohne-port":      "ohne-port",
+		"":               "",
 	}
 	for in, want := range cases {
 		if got := clientIP(in); got != want {

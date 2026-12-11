@@ -546,11 +546,18 @@ func compileExpandedPage(name, src string, origins []sourceRef) (*page, error) {
 		return nil, err
 	}
 	source, lineMap, modules := buildProgram(segments, origins)
+	source, secureRoots, err := preprocessSecure(source)
+	if err != nil {
+		return nil, fmt.Errorf("VBX-Code: %s", translateLines(err.Error(), lineMap))
+	}
 	stmts, err := parser.ParseSource(source, parser.Options{
 		File:    name,
 		BaseDir: filepath.Dir(name),
 	})
 	if err != nil {
+		return nil, fmt.Errorf("VBX-Code: %s", translateLines(err.Error(), lineMap))
+	}
+	if err := secureAnalyzeAndTransform(stmts, secureRoots); err != nil {
 		return nil, fmt.Errorf("VBX-Code: %s", translateLines(err.Error(), lineMap))
 	}
 	chunk, err := compiler.Compile(name, stmts)
@@ -562,6 +569,12 @@ func compileExpandedPage(name, src string, origins []sourceRef) (*page, error) {
 		if strings.EqualFold(module, "api") {
 			return nil, fmt.Errorf("das Modul api gehört zu VBXD und steht in VBXW nicht zur Verfügung")
 		}
+		if strings.EqualFold(module, secureModule) {
+			return nil, fmt.Errorf("das Modul %s ist intern und darf nicht verwendet werden", secureModule)
+		}
+	}
+	if len(secureRoots) > 0 {
+		modules = withModule(modules, secureModule)
 	}
 	chunk.Modules = modules
 	return &page{chunk: chunk, prog: jit.Prepare(chunk, 0), lineMap: lineMap}, nil

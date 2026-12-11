@@ -526,6 +526,75 @@ diese Plattform.
   veraltete Parameter. Passwörter und Hashes gehören nicht in Logs, HTML,
   URLs oder Fehlermeldungen. Eine Login-Funktion ist nicht implementiert.
 
+### 7.1 Vertrauliche Werte (`Secure Dim`)
+
+`Secure Dim` kennzeichnet Variablen, deren Werte nicht an Browser,
+Protokolle oder Fehlermeldungen gelangen dürfen. Die Kennzeichnung ist eine
+VBXW-Funktion; die gemeinsame VBX-Sprache, der Parser, der Compiler und die VM
+bleiben unverändert. In VBXC, VBXD und anderen Einbettungen gibt es `Secure`
+nicht.
+
+```vbx
+Secure Dim pw = web.Form("password")
+Secure Dim token
+Secure Dim pepper = "internes-geheimnis"
+token = web.Form("token")
+
+If Len(pw) = 0 Then
+    web.Write("Passwort fehlt")
+Else
+    Dim hash = password.Hash(pw)
+    web.Write(web.Html(hash))
+End If
+```
+
+Regeln:
+
+- `Secure Dim name` und `Secure Dim name = ausdruck` sind zulässig, auch mit
+  mehreren Namen. Arrays, `Const`, `Public` und eine Kombination mit anderen
+  Anweisungen werden abgelehnt.
+- Jeder Wert, der aus einem geschützten Ausdruck entsteht, bleibt geschützt:
+  Zuweisungen, Verkettungen, Funktionsparameter, Rückgabewerte, Array- und
+  Map-Elemente sowie Schleifenvariablen über geschützte Werte.
+- Nur `Len`, `IsEmpty`, `password.Hash`, `password.Verify` und
+  `password.NeedsRehash` gelten als unkritische Verarbeitung. Hashes dürfen
+  ausgegeben werden, Klartextpasswörter nicht. CSRF-Tokens und Session-IDs
+  sind keine automatischen Geheimnisse und dürfen wie bisher ausgegeben
+  werden, solange sie nicht selbst als `Secure` deklariert sind.
+- Geschützte Werte dürfen nicht an `web.Write`, `web.Html`, `web.Render`,
+  `web.RenderFile`, die Formularhilfen (`web.TextBox`, `web.TextArea`,
+  `web.Input`, `web.Hidden`, `web.CheckBox`, `web.RadioButton`,
+  `web.ListBox`, `web.ComboBox`, `web.Button`, `web.Label`), `web.Redirect`,
+  `web.SetHeader`, `web.SetCookie`, `Print`/`Println`, `debug.Assert` oder
+  `debug.AssertEquals` übergeben werden. Solche direkten Ausgaben lehnt
+  bereits die Übersetzung mit einer Zeilenangabe ab.
+- Die statische Prüfung ist eine Absicherung, keine Garantie. Dynamische
+  Pfade wie `web.TextBox("password")` ohne Wert oder indirekte
+  Datenbank-/Dateizugriffe kann sie nicht sehen. Deshalb prüft VBXW zur
+  Laufzeit zusätzlich die tatsächliche Ausgabe.
+- Laufzeitprüfung: Die Antwort wird vollständig gepuffert. Enthält Body,
+  Header, Cookie oder Redirect-Ziel einen geschützten Wert, wird die gesamte
+  Antwort verworfen, ein Sicherheitsereignis ohne den Wert protokolliert und
+  neutral `500` ausgeliefert. `Print`-Ausgaben werden vor der Weitergabe an
+  Konsole bzw. Debug-Log geprüft und bei einem Treffer blockiert;
+  Fehlerprotokolle werden redigiert. Das Zugriffsprotokoll maskiert
+  vertrauliche Query-Parameter (`password`, `token`, `secret`, `apikey` usw.).
+- Geschützte Werte gelten nur für die aktuelle Anfrage. Jede Anfrage besitzt
+  einen eigenen Speicher; parallele oder aufeinanderfolgende Anfragen sehen
+  keine fremden Geheimnisse.
+- Erkannt werden mindestens der Rohwert, HTML-escaped, URL-kodiert sowie
+  JSON-/JavaScript-escaped. Beliebige weitere Transformationen (etwa
+  Verschlüsselung oder eigene Kodierungen) sind nicht abgedeckt.
+- Kurze Werte (unter acht Zeichen) werden nur als eigenständiger Wert erkannt,
+  nicht als Teilstring, um Fehlalarme zu vermeiden.
+- Passwortfelder sollen mit `type="password"` und `POST` arbeiten und nicht
+  über Query-Strings übertragen werden. Die vorhandenen Formularhelfer
+  übernehmen wie bisher einen gesendeten Wert in den HTML-Quelltext, wenn kein
+  expliziter Wert angegeben ist. Die `Secure`-Kennzeichnung ändert das
+  Verhalten normaler, ungeschützter Formulare nicht; ein geschützter Wert, der
+  auf diesem Weg erneut ausgegeben würde, wird von der Laufzeitprüfung
+  blockiert.
+
 ## 8. Tests
 
 - `vbxw`: Routing, Methoden, `HEAD`/`OPTIONS`, `405` mit `Allow`,
@@ -552,7 +621,10 @@ diese Plattform.
   `index.html`, `404`/`405`, `HEAD` mit `Content-Length`, leere Seite,
   Neuladen nach Dateiänderung, Body-Limit, Includes/Partials,
   Formularelemente mit Validierung, CSRF-Schutz mit Session-Bindung,
-  Query-Ablehnung, deaktiviertem Modus sowie Fragmente und Ereignisdaten.
+  Query-Ablehnung, deaktiviertem Modus sowie Fragmente und Ereignisdaten;
+  `Secure Dim`-Syntax, Datenflussanalyse, Ausgabesenken, Laufzeitprüfung von
+  Body/Headern/Cookies/Redirects, kodierte Formen, kurze Werte,
+  Anfrage-Isolation und Regressionen ohne Kennzeichnung.
 - `stdlib/web`: Kontext je Anfrage, Wiederherstellung des vorherigen Zustands
   und serialisierte Ausführung bei parallelen Aufrufen, Formularelemente,
   Escaping, Auswahllisten, Mehrfachwerte, Validierungsregeln, CSRF-Token und
@@ -571,7 +643,7 @@ diese Plattform.
 | 3 | HTML und Templates, Layouts und Komponenten | umgesetzt (`vbx:include`, Partials, `web.Render`/`web.RenderFile`) |
 | 4 | Formulare und Eingaben, Komponenten, Validierung | umgesetzt (`web.Form*`, Formularelemente, `web.Validate`/`web.ValidateAll`) |
 | 5 | Sessions und Ereignisse, AJAX, Teilaktualisierung | umgesetzt (Sessions, `web.Event`/`IsEvent`, benannte Fragmente) |
-| 6 | Sicherheit: Authentifizierung, CSRF/XSS, TLS, Uploads | umgesetzt (CSRF-Token, Upload-Absicherung, Session-Cookie mit Secure/SameSite) |
+| 6 | Sicherheit: Authentifizierung, CSRF/XSS, TLS, Uploads | umgesetzt (CSRF-Token, Upload-Absicherung, Session-Cookie mit Secure/SameSite, `Secure Dim` mit statischer und Laufzeitprüfung) |
 | 7 | JSON-Endpunkte, Datenbank, Middleware, Uploads, mehrere Anwendungen, Caching | offen |
 | 8 | Betrieb auf Windows, Linux, macOS und Docker, Deployment | teilweise (Windows-/Linux-Dienst, Docker-Image und Compose umgesetzt; Laufzeittest auf Docker und macOS-Build fehlen, JIT nur amd64) |
 
@@ -588,4 +660,6 @@ diese Plattform.
 - Docker-Image und `compose.yaml` sind vorhanden, wurden aber noch nicht auf einer Docker-Installation gebaut und betrieben. Offen sind der praktische Nachweis von JIT unter dem Standard-Sicherheitsprofil, Healthcheck, TLS über Compose, Persistenz und SIGTERM-Shutdown.
 - TLS: Zertifikatsdateien werden beim Start geprüft und geladen; automatische Erneuerung, HSTS und erweiterte TLS-Optionen fehlen.
 - HTML-Escaping: bereits vorhanden via `html/template`.
-- Secure-Kennzeichnung vertraulicher Variablen (`Secure Dim`): untersucht, aber nicht implementiert; Bericht und Architekturentscheidung in [Secure-Kennzeichnung in VBXW.md](<../Secure-Kennzeichnung in VBXW.md>).
+- Secure-Kennzeichnung vertraulicher Variablen (`Secure Dim`): umgesetzt für
+  VBXW (statische Datenflussanalyse und Laufzeitprüfung); Architektur und
+  Grenzen in [Secure-Kennzeichnung in VBXW.md](<../Secure-Kennzeichnung in VBXW.md>).
