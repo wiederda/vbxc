@@ -265,6 +265,7 @@ func startServer(ctx context.Context, cfg *configfile.File, logger *slog.Logger)
 		serverCfg.TLS = vbxw.TLSConfig{
 			CertFile: listener.TLS.Cert,
 			KeyFile:  listener.TLS.Key,
+			PQC:      listener.TLS.PQC,
 		}
 		serverCfg.ShutdownTimeout = cfg.ShutdownTimeout()
 		serverCfg.Logger = logger

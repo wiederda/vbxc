@@ -1,7 +1,7 @@
+//go:build windows && (!vbx_trim || vbxns_service)
+
 // ------------------------
 // stdlib_windows.go
-//go:build windows
-// +build windows
 
 // ------------------------
 

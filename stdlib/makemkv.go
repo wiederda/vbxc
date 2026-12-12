@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_makemkv
+
 package stdlib
 
 import (

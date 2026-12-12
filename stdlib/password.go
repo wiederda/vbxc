@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_password
+
 package stdlib
 
 // Passwort-Hashing mit Argon2id. Die Implementierung verwendet ausschließlich

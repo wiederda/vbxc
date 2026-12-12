@@ -16,8 +16,8 @@ import (
 	"time"
 
 	"vbxc/stdlib"
-	"vbxc/stdlib/web"
 	"vbxc/vbxw/internal/files"
+	"vbxc/vbxw/web"
 	"vbxc/vm"
 )
 

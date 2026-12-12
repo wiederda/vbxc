@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_string || vbxns_crypt
+
 package stdlib
 
 // String namespace functions ported from the vbx interpreter.

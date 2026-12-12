@@ -7,8 +7,8 @@
 // bleibt die Standardbibliothek von einer konkreten Serverimplementierung
 // unabhängig.
 //
-// Die VBX-Funktionen des Moduls `web` registriert stdlib/web.go; sie arbeiten
-// auf dem jeweils aktuellen Context.
+// Die VBX-Funktionen des Moduls `web` registriert vbxw/namespaces/web; sie
+// arbeiten auf dem jeweils aktuellen Context.
 package web
 
 import (

@@ -1,17 +1,18 @@
-package stdlib
+package web
 
 import (
 	"strings"
 	"testing"
 
-	webpkg "vbxc/stdlib/web"
+	"vbxc/stdlib"
 	valpkg "vbxc/value"
+	webpkg "vbxc/vbxw/web"
 )
 
 // callWeb ruft ein registriertes web.*-Builtin auf.
 func callWeb(t *testing.T, name string, args ...valpkg.Value) valpkg.Value {
 	t.Helper()
-	info, ok := Lookup("web." + name)
+	info, ok := stdlib.Lookup("web." + name)
 	if !ok {
 		t.Fatalf("web.%s ist nicht registriert", name)
 	}
@@ -19,17 +20,17 @@ func callWeb(t *testing.T, name string, args ...valpkg.Value) valpkg.Value {
 }
 
 func TestWebModuleRegistration(t *testing.T) {
-	info, ok := Lookup("web.Query")
+	info, ok := stdlib.Lookup("web.Query")
 	if !ok {
 		t.Fatal("web.Query fehlt")
 	}
 	if info.Module != "web" {
 		t.Errorf("Modul = %q, erwartet web", info.Module)
 	}
-	if Enabled(info, map[string]bool{}) {
+	if stdlib.Enabled(info, map[string]bool{}) {
 		t.Error("web.Query ist ohne #use web sichtbar")
 	}
-	if !Enabled(info, map[string]bool{"web": true}) {
+	if !stdlib.Enabled(info, map[string]bool{"web": true}) {
 		t.Error("web.Query ist mit #use web nicht sichtbar")
 	}
 }

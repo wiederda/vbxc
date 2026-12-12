@@ -22,6 +22,7 @@ const (
 	EnvTLSEnabled = "VBXW_TLS_ENABLED"
 	EnvTLSCert    = "VBXW_TLS_CERT"
 	EnvTLSKey     = "VBXW_TLS_KEY"
+	EnvTLSPQC     = "VBXW_TLS_PQC"
 	EnvLogLevel   = "VBXW_LOG_LEVEL"
 	EnvLogTarget  = "VBXW_LOG_TARGET"
 
@@ -81,6 +82,11 @@ func LoadContainer() (*File, error) {
 		if cfg.Server.TLS.Cert == "" || cfg.Server.TLS.Key == "" {
 			return nil, fmt.Errorf("TLS ist aktiviert, aber %s oder %s fehlt", EnvTLSCert, EnvTLSKey)
 		}
+		pqc, err := envOptionalBool(EnvTLSPQC)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Server.TLS.PQC = pqc
 		cfg.Server.Port = httpsPort
 	} else {
 		// Ohne TLS werden Zertifikat und Schlüssel nicht verwendet. Die
@@ -88,6 +94,7 @@ func LoadContainer() (*File, error) {
 		// Betrieb hinter einem Reverse Proxy unverändert bleibt.
 		cfg.Server.TLS.Cert = ""
 		cfg.Server.TLS.Key = ""
+		cfg.Server.TLS.PQC = nil
 		cfg.Server.Port = httpPort
 	}
 
@@ -167,6 +174,21 @@ func envBool(name string, fallback bool) (bool, error) {
 		return false, fmt.Errorf("%s %q ist kein Wahrheitswert (erwartet: true oder false)", name, raw)
 	}
 	return value, nil
+}
+
+// envOptionalBool liest einen optionalen Wahrheitswert. Eine nicht gesetzte
+// oder leere Variable liefert nil und lässt damit das Standardverhalten
+// unverändert.
+func envOptionalBool(name string) (*bool, error) {
+	raw := strings.TrimSpace(os.Getenv(name))
+	if raw == "" {
+		return nil, nil
+	}
+	value, err := strconv.ParseBool(raw)
+	if err != nil {
+		return nil, fmt.Errorf("%s %q ist kein Wahrheitswert (erwartet: true oder false)", name, raw)
+	}
+	return &value, nil
 }
 
 func validateLogTarget(value string) error {

@@ -154,6 +154,45 @@ func TestLoadRejectsInvalidTLSFiles(t *testing.T) {
 	}
 }
 
+func TestLoadPQCOptional(t *testing.T) {
+	cases := []struct {
+		name  string
+		field string
+		want  *bool
+	}{
+		{"fehlt", "", nil},
+		{"true", `"pqc": true,`, boolPointer(true)},
+		{"false", `"pqc": false,`, boolPointer(false)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, path := writeConfig(t, `{"server": {"tls": {`+tc.field+`"enabled": false}}}`)
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			got := cfg.Server.TLS.PQC
+			switch {
+			case tc.want == nil && got != nil:
+				t.Errorf("PQC = %v, erwartet nil", *got)
+			case tc.want != nil && got == nil:
+				t.Errorf("PQC fehlt, erwartet %v", *tc.want)
+			case tc.want != nil && *got != *tc.want:
+				t.Errorf("PQC = %v, erwartet %v", *got, *tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadRejectsInvalidPQC(t *testing.T) {
+	_, path := writeConfig(t, `{"server": {"tls": {"pqc": "ja"}}}`)
+	if _, err := Load(path); err == nil {
+		t.Fatal("ungültiger PQC-Wert wurde akzeptiert")
+	}
+}
+
+func boolPointer(value bool) *bool { return &value }
+
 func TestLoadRejectsInvalidAddress(t *testing.T) {
 	_, path := writeConfig(t, `{"server": {"address": "keine ip!"}}`)
 	if _, err := Load(path); err == nil {

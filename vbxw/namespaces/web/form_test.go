@@ -1,11 +1,11 @@
-package stdlib
+package web
 
 import (
 	"strings"
 	"testing"
 
-	webpkg "vbxc/stdlib/web"
 	valpkg "vbxc/value"
+	webpkg "vbxc/vbxw/web"
 )
 
 func formContext(t *testing.T, method, rawQuery, body string) (*webpkg.Context, *webpkg.Response) {

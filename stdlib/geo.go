@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_geo
+
 // ------------------------
 // stdlib_geo.go (OSM-only, Array, interne URL-Kodierung)
 // ------------------------

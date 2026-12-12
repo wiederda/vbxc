@@ -1,7 +1,7 @@
+//go:build (linux || darwin) && (!vbx_trim || vbxns_service)
+
 // ------------------------
 // service_unix.go
-//go:build linux || darwin
-// +build linux darwin
 
 // ------------------------
 

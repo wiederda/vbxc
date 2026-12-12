@@ -1,10 +1,13 @@
 // vbxc: Compiler und Entwicklungs-CLI.
 //
 //	vbxc datei.vb                       Skript direkt ausführen
-//	vbxc run datei.vb                   Skript direkt ausführen (nur VBXR-kompatibel)
+//	                                    (nur VBXR-kompatible Programme)
 //	vbxc build windows|linux datei.vb [-o datei.vbb] [-service|-interactive]
 //	                                    Maschinencode-Datei schreiben; der
 //	                                    Modus wird aus OnStart/OnStop erkannt
+//	vbxc build windows|linux datei.vb --standalone [-o programm]
+//	                                    eigenständig ausführbares Programm
+//	                                    (Runtime eingebettet, kein vbxr nötig)
 //	vbxc dis    datei.vb|datei.vbb      Datei lesbar ausgeben
 //	vbxc ast    datei.vb                AST mit Zeilennummern
 //	vbxc tokens datei.vb                Tokens mit Zeilennummern
@@ -19,11 +22,13 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"vbxc/ast"
 	"vbxc/bytecode"
 	"vbxc/compiler"
 	"vbxc/evaluator"
+	"vbxc/internal/standalone"
 	"vbxc/jit"
 	"vbxc/lexer"
 	"vbxc/parser"
@@ -67,12 +72,14 @@ func die(err error) {
 func usage() {
 	fmt.Fprintln(os.Stderr, `Aufruf:
   vbxc <datei.vb>                                  Skript direkt ausführen
-  vbxc run <datei.vb>                              Skript direkt ausführen
                                                    (nur VBXR-kompatible Programme)
   vbxc build  windows|linux <datei.vb> [-o <datei.vbb>] [-service|-interactive]
                                       erzeugt eine Maschinencode-Datei (.vbb);
                                       OnStart + OnStop kennzeichnen automatisch ein
                                       Dienstprogramm, sonst interaktiv
+  vbxc build  windows|linux <datei.vb> --standalone [-o <programm>]
+                                      erzeugt eine eigenständige ausführbare Datei
+                                      mit eingebetteter Runtime (keine .vbb, kein vbxr)
   vbxc -dryrun <datei.vb>             Skript prüfen, ohne es auszuführen
   vbxc -modules=<modul> -h            Hilfe zu einem Modul anzeigen
   vbxc -const -h                      Verfügbare Konstanten anzeigen
@@ -126,10 +133,10 @@ func printHelp(filter string, showConstants bool) {
 		fmt.Printf("Version: %s%s%s | Funktionen: %sStandard %d%s / %sWeitere %d%s / %sGesamt %d%s\n",
 			bold, Version, reset, green, standardCount, reset, cyan, additionalCount, reset, magenta, len(builtins), reset)
 		fmt.Println("\n" + bold + "Kurz-Übersicht:" + reset)
-		fmt.Println("  vbxc <quelle.vb>                  Skript direkt ausführen")
-		fmt.Println("  vbxc run <quelle.vb>              Skript direkt ausführen (nur VBXR-kompatibel)")
+		fmt.Println("  vbxc <quelle.vb>                  Skript direkt ausführen (nur VBXR-kompatibel)")
 		fmt.Println("  vbxc build windows <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]  Maschinencode für Windows erzeugen")
 		fmt.Println("  vbxc build linux <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]    Maschinencode für Linux erzeugen")
+		fmt.Println("  vbxc build windows|linux <quelle.vb> --standalone [-o <programm>]       eigenständige EXE erzeugen")
 		fmt.Println("  OnStart + OnStop kennzeichnen automatisch ein Dienstprogramm (VBXD).")
 		fmt.Println("  vbxc -dryrun <quelle.vb>          Skript prüfen, ohne es auszuführen")
 		fmt.Println("  vbxc -shell -h                    Shell-Shortcuts anzeigen")
@@ -448,6 +455,7 @@ func checkBuildModules(mode string, chunk *bytecode.Chunk) error {
 func build(args []string) {
 	serviceMode := false
 	interactiveMode := false
+	standaloneMode := false
 	rest := make([]string, 0, len(args))
 	for _, a := range args {
 		switch strings.ToLower(strings.TrimSpace(a)) {
@@ -455,6 +463,8 @@ func build(args []string) {
 			serviceMode = true
 		case "-interactive", "--interactive", "/interactive":
 			interactiveMode = true
+		case "-standalone", "--standalone", "/standalone":
+			standaloneMode = true
 		default:
 			rest = append(rest, a)
 		}
@@ -468,7 +478,12 @@ func build(args []string) {
 	if err := checkSourceFile(in); err != nil {
 		die(err)
 	}
-	out := strings.TrimSuffix(in, filepath.Ext(in)) + bytecode.Extension
+	var out string
+	if standaloneMode {
+		out = standalone.DefaultOutputName(in, target)
+	} else {
+		out = strings.TrimSuffix(in, filepath.Ext(in)) + bytecode.Extension
+	}
 	if len(rest) == 4 {
 		if rest[2] != "-o" || strings.TrimSpace(rest[3]) == "" {
 			usage()
@@ -499,6 +514,12 @@ func build(args []string) {
 		die(fmt.Errorf("%s: %w", in, err))
 	}
 	chunk.Mode = mode
+
+	if standaloneMode {
+		buildStandalone(in, target, out, chunk)
+		return
+	}
+
 	// Timer-Definitionen werden nur im Dienstbetrieb statisch geprüft. Die
 	// Prüfung läuft vor dem Anlegen der Zieldatei, damit ein fehlerhaftes
 	// Programm keine unvollständige VBB hinterlässt.
@@ -544,6 +565,30 @@ func build(args []string) {
 	}
 	fmt.Printf("%s: %d Regionen, %d Einstiege, %d Bytes Maschinencode (%d Instruktionen VM-Rückfall) -> %s [%s/amd64, Modus %s]\n",
 		in, stats.Regions, stats.Entries, stats.CodeBytes, stats.Skipped, out, target, chunk.Mode)
+}
+
+// buildStandalone erzeugt eine eigenständig ausführbare Datei. Das Profil
+// (die reduzierte Runtime) ist in VBXC eingebettet; der Maschinencode des
+// Programms wird eingeschrieben. Es wird kein Go-Compiler aufgerufen.
+func buildStandalone(in, target, out string, chunk *bytecode.Chunk) {
+	start := time.Now()
+	res, err := standalone.Build(standalone.Options{
+		Chunk:    chunk,
+		Source:   in,
+		Target:   target,
+		Out:      out,
+		Profiles: embeddedProfiles,
+		Version:  Version,
+	})
+	if err != nil {
+		die(fmt.Errorf("%s: %w", in, err))
+	}
+	modeInfo := res.Profile
+	if len(res.Required) > 0 {
+		modeInfo += ": " + strings.Join(res.Required, ", ")
+	}
+	fmt.Printf("%s: Standalone-Programm -> %s [%s/amd64, Profil %s, %d Regionen, %.2f MiB, %.2fs]\n",
+		in, res.Out, target, modeInfo, res.MachineStats.Regions, float64(res.Size)/(1024*1024), time.Since(start).Seconds())
 }
 
 // runScript führt eine .vb-Datei direkt aus – dabei wird nichts auf die
@@ -676,13 +721,6 @@ func main() {
 	}
 	if cmd == "-v" || cmd == "--version" {
 		fmt.Println("vbxc " + Version)
-		return
-	}
-	if cmd == "run" {
-		if len(os.Args) != 3 {
-			usage()
-		}
-		runScript(os.Args[2])
 		return
 	}
 	args := os.Args[2:]

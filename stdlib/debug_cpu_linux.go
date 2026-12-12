@@ -1,4 +1,4 @@
-//go:build linux
+//go:build linux && (!vbx_trim || vbxns_debug)
 
 package stdlib
 

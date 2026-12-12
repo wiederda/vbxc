@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_net
+
 // ------------------------
 // stdlib_net.go
 // ------------------------
@@ -10,7 +12,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"html"
 	"io"
 	"net"
 	"net/http"
@@ -885,9 +886,11 @@ func initNetFunctions() {
 				return value.ErrorVal("net.WakeOnLan: ungültige MAC-Adresse: " + mac)
 			}
 
-			broadcastIP := "255.255.255.255"
+			var bcastIP string
 			if len(args) >= 2 && strings.TrimSpace(value.ToString(args[1])) != "" {
-				broadcastIP = strings.TrimSpace(value.ToString(args[1]))
+				bcastIP = strings.TrimSpace(value.ToString(args[1]))
+			} else {
+				bcastIP = "255.255.255.255"
 			}
 
 			port := 9
@@ -905,7 +908,11 @@ func initNetFunctions() {
 
 			magicPacket := wolCreateMagicPacket(macBytes)
 
-			conn, err := net.Dial("udp", fmt.Sprintf("%s:%d", broadcastIP, port))
+			addr := fmt.Sprintf("[%s]:%d", bcastIP, port)
+			if strings.Contains(bcastIP, ":") {
+				addr = fmt.Sprintf("%s:%d", bcastIP, port)
+			}
+			conn, err := net.Dial("udp", addr)
 			if err != nil {
 				return value.ErrorVal("net.WakeOnLan: Verbindung fehlgeschlagen: " + err.Error())
 			}
@@ -918,20 +925,6 @@ func initNetFunctions() {
 			return value.BoolVal(true)
 		})
 }
-
-func CustomHtmlEscape(s string) string {
-	// Erst die Standard-Zeichen escapen
-	s = html.EscapeString(s)
-
-	// Dann gezielt Umlaute ersetzen
-	replacer := strings.NewReplacer(
-		"ä", "&auml;", "ö", "&ouml;", "ü", "&uuml;",
-		"Ä", "&Auml;", "Ö", "&Ouml;", "Ü", "&Uuml;",
-		"ß", "&szlig;",
-	)
-	return replacer.Replace(s)
-}
-
 func setAuthHeader(req *http.Request, auth string) {
 	auth = strings.TrimSpace(auth)
 

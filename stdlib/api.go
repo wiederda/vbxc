@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_api
+
 // HTTP-API für VBX-Programme.
 //
 // Die Funktionen gehören zum optionalen Modul "api" (#use api). Server,

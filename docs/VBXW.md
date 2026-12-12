@@ -32,14 +32,31 @@ Start oder Beenden des Servers. Anwendungsseitige Lebenszyklusprozeduren wie
 | `vbxw/service` | Dienstverwaltung: Windows SCM, systemd, launchd und Protokollziel |
 | `vbxw/vbxhtml` | Seitenverarbeitung: `<vbx>`-Blöcke erkennen, übersetzen, je Anfrage ausführen |
 | `vbxw/internal/files` | sichere Abbildung von URL-Pfaden auf Dateien |
+| `vbxw/web` | serverneutrale Anfrage-, Antwort-, Cookie- und Session-Typen |
+| `vbxw/namespaces/web` | VBX-Modul `web` (Funktionen für VBX-Code) |
 | `cmd/vbxw` | Kommandozeile und Zusammenbau von Server und Seitenverarbeitung |
-| `stdlib/web` | serverneutrale Anfrage-, Antwort-, Cookie- und Session-Typen |
-| `stdlib/web.go` | VBX-Modul `web` (Funktionen für VBX-Code) |
 | `md/web.md` | Referenz der `web.*`-Funktionen |
 
 Der Serverkern `vbxw` kennt weder die VM noch `stdlib`. Die VBX-Anbindung
 liegt in `vbxw/vbxhtml`. Dadurch bleibt der HTTP-Teil ohne VBX-Abhängigkeit
 testbar.
+
+### Namespace-Zuordnung
+
+- Allgemeine VBX-Namespaces wie `math`, `file`, `json` oder `net` liegen in
+  `stdlib` und stehen VBXC, VBXR, VBXD und den Standalone-Profilen zur
+  Verfügung.
+- Der Namespace `web` ist ausschließlich für VBXW bestimmt. Implementierung
+  und Registrierung liegen in `vbxw/namespaces/web`; die Registrierung wird
+  nur über `vbxw/vbxhtml` eingebunden.
+- VBXC und VBXR importieren dieses Paket nicht. Sie registrieren `web.*`
+  deshalb nicht und nehmen den Namespace auch nicht in Standalone-Profile auf.
+  Ein VBXC-Programm mit `#use web` findet keinen passenden Runtime-Bestand;
+  VBXR-Programme können die Funktionen nicht auflösen.
+- `cmd/vbxweb` ist der frühere, VBB-basierte Ein-Datei-Prototyp. Er bindet das
+  VBXW-Modul bewusst nur für seinen eigenen Betrieb ein.
+- Der interne Namespace `__secure.Mark` für `Secure Dim` liegt ebenfalls in
+  `vbxw/vbxhtml` und ist keine öffentliche API.
 
 ## 3. Seitenmodell
 
@@ -75,7 +92,9 @@ Verschachtelte Blöcke, ein einzelnes `</vbx>` und ein nicht geschlossener
 Block sind Fehler.
 
 Die Blöcke dürfen `#use`-Angaben enthalten (`#use math,file`). Das Modul `web`
-steht immer bereit. Das VBXD-Modul `api` wird abgelehnt.
+wird ausschließlich von VBXW registriert und steht in Seiten immer bereit; es
+ist kein Bestandteil der allgemeinen `stdlib`. Das VBXD-Modul `api` wird
+abgelehnt.
 
 ### Wiederverwendbare Inhalte und Komponenten
 
@@ -254,7 +273,8 @@ Dokumentenverzeichnis oder TLS gibt es nicht.
     "tls": {
       "enabled": false,
       "cert": "",
-      "key": ""
+      "key": "",
+      "pqc": true
     }
   },
   "session": {
@@ -294,6 +314,7 @@ Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
 | `server.tls` | `enabled` | TLS aktivieren |
 | `server.tls` | `cert` | Zertifikatsdatei (PEM) |
 | `server.tls` | `key` | Private Schlüsseldatei (PEM) |
+| `server.tls` | `pqc` | Hybriden PQC-Schlüsselaustausch aktivieren (`true`) oder auf klassische Verfahren beschränken (`false`); fehlt: Go-Standard |
 | `session` | `timeout` | Lebensdauer einer Session |
 | `request` | `max_body` | Maximale Größe des Request-Bodys in Bytes |
 | `request` | `csrf` | Zentrale CSRF-Prüfung für `POST`, `PUT`, `PATCH` und `DELETE` aktivieren |
@@ -311,6 +332,9 @@ Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
 - CSRF-Prüfung: deaktiviert
 - Shutdown-Frist: `10s`
 - Log-Level: `info`
+- `server.tls.pqc` fehlt: Das TLS-Verhalten bleibt unverändert; es gelten die
+  Standardwerte der verwendeten Go-Version. Ab Go 1.24 enthält der Standard
+  bereits den hybriden Schlüsselaustausch `X25519MLKEM768`.
 - Relative Pfade (`server.root`, `server.tls.cert`, `server.tls.key`) beziehen
   sich auf das Verzeichnis der Konfigurationsdatei. Damit startet ein Dienst
   unabhängig vom Arbeitsverzeichnis.
@@ -321,12 +345,66 @@ Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
   erst nach einem Neustart übernommen; ein automatisches Nachladen gibt es
   nicht.
 
-### 4.4 TLS-Prüfung
+### 4.4 TLS-Prüfung und PQC
 
 Bei `server.tls.enabled: true` müssen Zertifikat und Schlüssel vorhanden,
 lesbar und paarweise gültig sein. Geprüft wird mit `tls.LoadX509KeyPair`;
 ein Fehler verhindert den Serverstart. Ist TLS deaktiviert, dürfen `cert` und
 `key` nicht gesetzt sein.
+
+Der Schlüsselaustausch wird über `server.tls.pqc` gesteuert:
+
+| Wert | Verhalten |
+|---|---|
+| fehlt | Go-Standard bleibt unverändert |
+| `true` | hybride PQC-Verfahren und klassische Verfahren werden angeboten |
+| `false` | ausschließlich klassische Verfahren werden angeboten |
+
+- Bei `true` bietet VBXW die von Go unterstützten hybriden Verfahren an. Das
+  bevorzugte Verfahren ist `X25519MLKEM768`; zusätzlich bleiben die übrigen
+  Go-Standardverfahren und die klassischen Kurven verfügbar.
+- Bei `false` werden `X25519MLKEM768` und die weiteren hybriden Verfahren
+  ausdrücklich nicht angeboten. Klassische Verbindungen mit `X25519`,
+  P-256, P-384 und P-521 funktionieren unverändert.
+- Klassische Verfahren nutzen ECDHE über X25519 oder die NIST-Kurven P-256,
+  P-384 und P-521. Hybride Verfahren kombinieren einen klassischen
+  ECDHE-Anteil mit ML-KEM; bei `X25519MLKEM768` müssten beide Teile gebrochen
+  werden, um den Sitzungsschlüssel zu ermitteln.
+- Fehlt der Parameter, setzt VBXW keine eigenen Vorgaben. Damit bleibt das
+  bisherige Verhalten einschließlich der Go-Standardwerte erhalten.
+- Der hybride Schlüsselaustausch wird mit TLS 1.3 ausgehandelt. Klassische
+  Clients und TLS 1.2 bleiben kompatibel, weil VBXW weiterhin TLS 1.2 als
+  Mindestversion zulässt.
+- `pqc` wirkt nur bei aktiviertem HTTPS. Bei `server.tls.enabled: false` wird
+  der Wert ignoriert.
+- PQC betrifft ausschließlich den Schlüsselaustausch. Zertifikate und ihre
+  Signaturen bleiben unverändert; eine Umstellung auf quantenresistente
+  Zertifikatssignaturen ist nicht Bestandteil dieser Ausbaustufe.
+- Go 1.27 unterstützt mit ML-DSA (FIPS 204) bereits quantenresistente
+  Zertifikatssignaturen. VBXW lässt die bestehende
+  X.509-/PEM-Zertifikatsverwaltung dennoch unverändert; eine spätere Umstellung
+  setzt passende Zertifikate und Client-Unterstützung voraus.
+- Es werden keine zusätzlichen Kryptografie-Bibliotheken benötigt. VBXW nutzt
+  ausschließlich `crypto/tls` aus der Go-Standardbibliothek.
+- Das tatsächlich ausgehandelte Verfahren steht bei HTTPS-Anfragen im
+  Protokoll als `tls_version` und `tls_curve`.
+
+Die PQC-Unterstützung wird durch echte TLS-Handshakes in
+`vbxw/server_test.go` geprüft:
+
+- `pqc: true`: Ein Client, der ausschließlich `X25519MLKEM768` anbietet,
+  handelt dieses Verfahren mit TLS 1.3 aus. Ein klassischer P-256-Client
+  verbindet sich weiterhin mit TLS 1.2.
+- `pqc: false`: Clients, die ausschließlich ein hybrides Verfahren anbieten,
+  scheitern am Handshake. Klassische Clients verbinden sich erfolgreich, und
+  es wird kein hybrides Verfahren ausgehandelt.
+- Fehlender Parameter: Das Go-Standardverhalten bleibt erhalten; sowohl ein
+  PQ-only-Client als auch ein klassischer Client verbinden sich erfolgreich.
+
+Einschränkung: Die automatisierten Tests verwenden den TLS-Client der
+Go-Standardbibliothek. Reale Browser werden nicht automatisiert gestartet; ihre
+Kompatibilität folgt aus dem unveränderten TLS-1.2-Mindeststandard und den
+klassischen Rückfallverfahren.
 
 ### 4.5 Kommandozeile
 
@@ -368,12 +446,15 @@ wirkungslos.
 | `VBXW_TLS_ENABLED` | `false` | TLS aktivieren |
 | `VBXW_TLS_CERT` | – | Zertifikatsdatei (PEM) |
 | `VBXW_TLS_KEY` | – | privater Schlüssel (PEM) |
+| `VBXW_TLS_PQC` | – | hybrider PQC-Schlüsselaustausch (`true`/`false`); fehlt: Go-Standard |
 | `VBXW_LOG_LEVEL` | `info` | `debug`, `info`, `warning` oder `error` |
 | `VBXW_LOG_TARGET` | `stdout` | `stdout` oder `stderr` |
 
 - Bei aktiviertem TLS sind Zertifikat und Schlüssel Pflicht und werden wie im
   nativen Betrieb geprüft. Ohne TLS werden beide Variablen ignoriert, damit
   eine Compose-Datei für Reverse-Proxy-Betrieb unverändert bleibt.
+- `VBXW_TLS_PQC` entspricht `server.tls.pqc`. Ohne die Variable bleibt das
+  Go-Standardverhalten erhalten; ohne aktiviertes TLS wird der Wert ignoriert.
 - Die internen Standardports sind `80`/`443` wie im nativen Betrieb. Ein
   ausdrücklich gesetzter Wert hat Vorrang; `0` bedeutet Standardport. Der
   Container läuft unprivilegiert; Compose erlaubt das Binden der Ports über
@@ -499,6 +580,10 @@ diese Plattform.
   `server.address` auf `127.0.0.1` setzen.
 - Für Netzwerkbetrieb TLS über `server.tls` aktivieren und die Standardports
   beachten.
+- Mit `server.tls.pqc: true` bietet VBXW den hybriden Schlüsselaustausch
+  `X25519MLKEM768` an und bleibt gleichzeitig mit klassischen Clients
+  kompatibel. `false` beschränkt den Schlüsselaustausch auf klassische
+  Verfahren. Zertifikate und ihre Signaturen bleiben davon unberührt.
 - `web.Write` gibt Text unverändert aus. Dynamische Inhalte über `web.Html`
   oder `web.Render` einsetzen.
 - `web.Render` nutzt `html/template` mit kontextabhängigem Escaping.
@@ -625,12 +710,14 @@ Regeln:
   `Secure Dim`-Syntax, Datenflussanalyse, Ausgabesenken, Laufzeitprüfung von
   Body/Headern/Cookies/Redirects, kodierte Formen, kurze Werte,
   Anfrage-Isolation und Regressionen ohne Kennzeichnung.
-- `stdlib/web`: Kontext je Anfrage, Wiederherstellung des vorherigen Zustands
+- `vbxw/web`: Kontext je Anfrage, Wiederherstellung des vorherigen Zustands
   und serialisierte Ausführung bei parallelen Aufrufen, Formularelemente,
   Escaping, Auswahllisten, Mehrfachwerte, Validierungsregeln, CSRF-Token und
   -Methoden sowie Ereignis- und AJAX-Erkennung.
-- `stdlib`: Registrierung und Verhalten der `web.*`-Builtins mit und ohne
-  Webserver-Kontext, Formularbindung, Validierung und Ereignisse; Argon2id
+- `vbxw/namespaces/web`: Registrierung und Verhalten der `web.*`-Builtins mit
+  und ohne Webserver-Kontext, Formularbindung, Validierung und Ereignisse.
+- `stdlib`: Die allgemeine Standardbibliothek enthält keine `web.*`-Builtins;
+  ein eigener Test sichert diese Trennung ab. Zusätzlich: Argon2id
   hashen/verifizieren, individuelles Salt, Parameter auslesen, `NeedsRehash`,
   ungültige Eingaben und keine Passwortausgabe in Logs.
 

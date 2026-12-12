@@ -1,6 +1,7 @@
 package vbxw
 
 import (
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -20,11 +21,41 @@ const (
 type TLSConfig struct {
 	CertFile string
 	KeyFile  string
+
+	// PQC steuert den hybriden Schlüsselaustausch. Nil lässt das
+	// Standardverhalten von Go unverändert. true bietet die von Go
+	// unterstützten hybriden Verfahren an, false beschränkt sich auf
+	// klassische Verfahren.
+	PQC *bool
 }
 
 // Enabled meldet, ob TLS konfiguriert ist.
 func (t TLSConfig) Enabled() bool {
 	return t.CertFile != "" || t.KeyFile != ""
+}
+
+// curvePreferences übersetzt die PQC-Einstellung in tls.Config.CurvePreferences.
+// Nil bedeutet, dass die Go-Standardwerte unverändert gelten.
+func (t TLSConfig) curvePreferences() []tls.CurveID {
+	if t.PQC == nil {
+		return nil
+	}
+	classical := []tls.CurveID{
+		tls.X25519,
+		tls.CurveP256,
+		tls.CurveP384,
+		tls.CurveP521,
+	}
+	if !*t.PQC {
+		return classical
+	}
+	// Hybride Verfahren nach Go-Standard; die Reihenfolge wertet crypto/tls
+	// intern aus. Klassische Verfahren bleiben als Rückfall verfügbar.
+	return append([]tls.CurveID{
+		tls.X25519MLKEM768,
+		tls.SecP256r1MLKEM768,
+		tls.SecP384r1MLKEM1024,
+	}, classical...)
 }
 
 // Validate prüft, ob Zertifikat und Schlüssel vollständig und lesbar sind.

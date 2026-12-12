@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_git || vbxns_ssh || vbxns_sftp
+
 package stdlib
 
 import (

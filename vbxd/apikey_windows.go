@@ -279,10 +279,7 @@ func prepareProtectedAPIKey(cfg *Config, log *logging.Logger) (bool, error) {
 // currentProcessIdentity liefert die SID und den Kontonamen des laufenden
 // Prozesses.
 func currentProcessIdentity() (*windows.SID, string, error) {
-	token, err := windows.OpenCurrentProcessToken()
-	if err != nil {
-		return nil, "", err
-	}
+	token := windows.GetCurrentProcessToken()
 	defer token.Close()
 	user, err := token.GetTokenUser()
 	if err != nil {
@@ -467,10 +464,7 @@ func approvalTargetAccount(cfg *Config) (string, error) {
 }
 
 func currentProcessElevated() (bool, error) {
-	token, err := windows.OpenCurrentProcessToken()
-	if err != nil {
-		return false, err
-	}
+	token := windows.GetCurrentProcessToken()
 	defer token.Close()
 	return token.IsElevated(), nil
 }

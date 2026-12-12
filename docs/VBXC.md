@@ -25,9 +25,9 @@ VBXC erzeugt keine eigenständigen ausführbaren `.exe`-Dateien.
 
 ```bash
 vbxc <quelle.vb>
-vbxc run <quelle.vb>
 
 vbxc build windows|linux <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]
+vbxc build windows|linux <quelle.vb> --standalone [-o <programm>]
 
 vbxc dis <quelle.vb | ziel.vbb>
 vbxc ast <quelle.vb>
@@ -49,9 +49,9 @@ vbxc -v
 | Befehl | Beschreibung |
 |---|---|
 | `vbxc <quelle.vb>` | Führt ein VBX-Skript direkt aus |
-| `vbxc run <quelle.vb>` | Führt ein VBX-Skript direkt aus (nur VBXR-kompatibel) |
 | `vbxc build windows <quelle.vb>` | Erstellt eine `.vbb`-Datei für Windows/amd64 |
 | `vbxc build linux <quelle.vb>` | Erstellt eine `.vbb`-Datei für Linux/amd64 |
+| `--standalone` | Erstellt eine eigenständig ausführbare Datei mit eingebetteter Runtime |
 | `-o <ziel.vbb>` | Legt den Namen und Pfad der Ausgabedatei fest |
 | `-service` | Erzwingt ein Dienstprogramm (VBXD); verlangt `OnStart` und `OnStop` |
 | `-interactive` | Erzwingt ein interaktives Programm (VBXR) |
@@ -67,7 +67,7 @@ vbxc -v
 | `-shell -h` | Zeigt die Hilfe zur Shell |
 | `-v` | Zeigt die Versionsinformationen |
 
-Ohne Unterbefehl führt `vbxc <quelle.vb>` das Skript direkt aus; `vbxc run <quelle.vb>` ist gleichbedeutend. Direkt ausgeführt werden nur Programme, die mit VBXR kompatibel sind. Enthält ein Skript `OnStart`/`OnStop` oder bindet es das VBXD-Modul `api` ein, lehnt VBXC die direkte Ausführung ab und verweist auf VBXD. Dienst- und API-Programme werden zum Testen mit VBXD gestartet.
+`vbxc <quelle.vb>` führt das Skript direkt aus. Direkt ausgeführt werden nur Programme, die mit VBXR kompatibel sind. Enthält ein Skript `OnStart`/`OnStop` oder bindet es das VBXD-Modul `api` ein, lehnt VBXC die direkte Ausführung ab und verweist auf VBXD. Dienst- und API-Programme werden zum Testen mit VBXD gestartet.
 
 Bei `build` sind ausschließlich `windows` und `linux` als Zielbetriebssystem vorgesehen. Ohne Angabe von `-o` erhält die Ausgabedatei den Namen der Quelldatei mit der Endung `.vbb`.
 
@@ -196,6 +196,63 @@ Beim Laden einer `.vbb`-Datei werden unter anderem folgende Prüfungen vorgenomm
 - Sprungziele müssen innerhalb des gültigen Programmbereichs liegen.
 
 Erst nach erfolgreicher Prüfung wird der Programmcode an die Runtime übergeben.
+
+### 4.4 Standalone-Programme
+
+Mit `--standalone` erzeugt VBXC eine einzelne ausführbare Datei, die Runtime und
+Programm enthält. Auf dem Zielsystem sind weder VBXR noch eine Installation
+nötig; für den Build ist keine Go-Toolchain erforderlich.
+
+```bash
+vbxc build windows app.vb --standalone -o app.exe
+vbxc build linux   app.vb --standalone -o app
+```
+
+Ohne `-o` entsteht `app.exe` (Windows) bzw. `app` (Linux) neben der Quelldatei.
+
+**Ablauf**
+
+1. VBXC kompiliert die Quelldatei wie beim normalen Build.
+2. Es ermittelt die benötigten Namensräume aus den `#use`-Angaben und aus allen
+   `OpCall`-Zielen (Zuordnung über die Builtin-Registry).
+3. Es wählt das kleinste eingebettete Runtime-Profil, das alle benötigten
+   Namensräume enthält.
+4. Es erzeugt den Maschinencode und schreibt ihn zusammen mit einem Manifest in
+   das Profil. Das Ergebnis ist eine eigene ausführbare Datei, keine angehängte
+   `.vbb` an eine unveränderte Runtime.
+
+**Runtime-Profile**
+
+| Profil | Inhalt | Größe (Windows/amd64) |
+|---|---|---:|
+| `core` | permanente Namensräume plus `string`, `crypt`, `map`, `convert`, `json`, `env`, `template`, `debug` | ca. 6,1 MB |
+| `net` | Kern plus `net`, `websocket`, `kuma`, `smtp`, `geo`, `cert`, `acme`, `keystore`, `password` | ca. 11,7 MB |
+| `db` | Kern plus `db` (SQLite, MSSQL, PostgreSQL) | ca. 14,5 MB |
+| `full` | alle Namensräume außer `api` und `timer` | ca. 29,7 MB |
+
+Die Profile werden bei der Erstellung von VBXC gebaut und gzip-komprimiert
+eingebettet (`go run ./cmd/vbxprofiles`). Ein Profil enthält immer alle
+Namensräume seiner Gruppe; eine Anwendung mit `json` erhält also das Profil
+`core` mit weiteren Textfunktionen. Feiner wäre nur ein Linker-Schritt, der
+beim Standalone-Build nicht zur Verfügung steht.
+
+Der Namespace `web` gehört ausschließlich zu VBXW und ist in keinem Profil
+enthalten. Ein Standalone-Programm mit `#use web` wird deshalb mit dem Hinweis
+abgelehnt, dass kein Runtime-Profil alle benötigten Namensräume enthält.
+
+**Grenzen**
+
+- Nur interaktive Programme. `OnStart`/`OnStop`, `#use api`, `#use timer` und
+  Dienstprogramme werden mit einer Meldung abgelehnt und gehören zu VBXD.
+- WASM-Plugins (`#use <name>` ohne eingebauten Namensraum) werden nicht
+  unterstützt; der Build nennt das betroffene Modul.
+- Nur `amd64` (Windows und Linux). Der Maschinencode-Ansatz bleibt unverändert:
+  die `.vbb`-Daten im Programm enthalten weiterhin den vorab erzeugten
+  x86-64-Code, und die Runtime prüft Plattform, CPU-Features und Prüfsumme
+  beim Start.
+- Ein Programm mit mehreren Namensräumen aus verschiedenen Gruppen verwendet
+  `full`. Eine Übersicht zeigt der Build in seiner Abschlusszeile (Profil und
+  Namensräume).
 
 ## 5. Vorab erzeugter Maschinencode (x86-64)
 

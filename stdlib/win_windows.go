@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows && (!vbx_trim || vbxns_win)
 
 package stdlib
 

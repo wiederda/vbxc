@@ -183,6 +183,191 @@ func TestServerTLS(t *testing.T) {
 	}
 }
 
+func boolPtr(value bool) *bool { return &value }
+
+// newTLSServer startet einen HTTPS-Server mit der gewünschten PQC-Einstellung.
+// nil lässt das Standardverhalten von Go unverändert.
+func newTLSServer(t *testing.T, pqc *bool) string {
+	t.Helper()
+	certFile, keyFile := writeTestCertificate(t)
+	cfg := DefaultConfig()
+	cfg.Addr = "127.0.0.1:0"
+	cfg.Logger = testLogger()
+	cfg.TLS = TLSConfig{CertFile: certFile, KeyFile: keyFile, PQC: pqc}
+	server, err := New(cfg)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	server.Router().Get("/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "sicher")
+	}))
+	if err := server.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	t.Cleanup(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	})
+	return waitForAddr(t, server)
+}
+
+// httpsClient erzeugt einen TLS-Client mit festgelegten Schlüsselaustausch-
+// verfahren. Eine leere Liste lässt die Go-Standardwerte gelten.
+func httpsClient(curves []tls.CurveID, minVersion, maxVersion uint16) *http.Client {
+	return &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{
+			InsecureSkipVerify: true,
+			CurvePreferences:   curves,
+			MinVersion:         minVersion,
+			MaxVersion:         maxVersion,
+		},
+	}}
+}
+
+// getTLS führt eine HTTPS-Anfrage aus und liefert den ausgehandelten
+// TLS-Zustand.
+func getTLS(t *testing.T, client *http.Client, addr string) *tls.ConnectionState {
+	t.Helper()
+	response, err := client.Get("https://" + addr + "/")
+	if err != nil {
+		t.Fatalf("HTTPS GET: %v", err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusOK || string(body) != "sicher" {
+		t.Fatalf("Antwort = %d %q", response.StatusCode, body)
+	}
+	if response.TLS == nil {
+		t.Fatal("Antwort enthält keinen TLS-Zustand")
+	}
+	return response.TLS
+}
+
+func TestTLSConfigCurvePreferences(t *testing.T) {
+	if got := (TLSConfig{}).curvePreferences(); got != nil {
+		t.Errorf("fehlendes PQC liefert %v, erwartet nil", got)
+	}
+
+	classical := (TLSConfig{PQC: boolPtr(false)}).curvePreferences()
+	if len(classical) == 0 {
+		t.Fatal("klassische Verfahren fehlen")
+	}
+	for _, curve := range classical {
+		if isPostQuantumCurve(curve) {
+			t.Errorf("PQC-Verfahren %s ist bei pqc=false enthalten", curve)
+		}
+	}
+
+	hybrid := (TLSConfig{PQC: boolPtr(true)}).curvePreferences()
+	if !containsCurve(hybrid, tls.X25519MLKEM768) {
+		t.Errorf("X25519MLKEM768 fehlt bei pqc=true: %v", hybrid)
+	}
+	for _, curve := range classical {
+		if !containsCurve(hybrid, curve) {
+			t.Errorf("klassisches Verfahren %s fehlt bei pqc=true", curve)
+		}
+	}
+}
+
+func TestServerPQCEnabledNegotiatesHybrid(t *testing.T) {
+	addr := newTLSServer(t, boolPtr(true))
+	client := httpsClient([]tls.CurveID{tls.X25519MLKEM768}, tls.VersionTLS13, tls.VersionTLS13)
+	state := getTLS(t, client, addr)
+	if state.CurveID != tls.X25519MLKEM768 {
+		t.Errorf("ausgehandeltes Verfahren = %s, erwartet X25519MLKEM768", state.CurveID)
+	}
+	if state.Version != tls.VersionTLS13 {
+		t.Errorf("TLS-Version = %s, erwartet TLS 1.3", tls.VersionName(state.Version))
+	}
+}
+
+func TestServerPQCEnabledAllowsClassicalClient(t *testing.T) {
+	addr := newTLSServer(t, boolPtr(true))
+	client := httpsClient([]tls.CurveID{tls.CurveP256}, tls.VersionTLS12, tls.VersionTLS12)
+	state := getTLS(t, client, addr)
+	if state.CurveID != tls.CurveP256 {
+		t.Errorf("ausgehandeltes Verfahren = %s, erwartet CurveP256", state.CurveID)
+	}
+	if state.Version != tls.VersionTLS12 {
+		t.Errorf("TLS-Version = %s, erwartet TLS 1.2", tls.VersionName(state.Version))
+	}
+}
+
+func TestServerPQCDisabledRejectsHybridOnlyClient(t *testing.T) {
+	hybrids := []tls.CurveID{
+		tls.X25519MLKEM768,
+		tls.SecP256r1MLKEM768,
+		tls.SecP384r1MLKEM1024,
+	}
+	for _, hybrid := range hybrids {
+		t.Run(hybrid.String(), func(t *testing.T) {
+			addr := newTLSServer(t, boolPtr(false))
+			client := httpsClient([]tls.CurveID{hybrid}, tls.VersionTLS13, tls.VersionTLS13)
+			response, err := client.Get("https://" + addr + "/")
+			if err == nil {
+				response.Body.Close()
+				t.Fatalf("%s wurde bei pqc=false akzeptiert", hybrid)
+			}
+		})
+	}
+}
+
+func TestServerPQCDisabledAllowsClassicalClient(t *testing.T) {
+	addr := newTLSServer(t, boolPtr(false))
+	client := httpsClient([]tls.CurveID{tls.X25519, tls.CurveP256}, tls.VersionTLS12, tls.VersionTLS13)
+	state := getTLS(t, client, addr)
+	if isPostQuantumCurve(state.CurveID) {
+		t.Errorf("PQC-Verfahren %s wurde bei pqc=false ausgehandelt", state.CurveID)
+	}
+}
+
+func TestServerPQCDefaultKeepsHybrid(t *testing.T) {
+	addr := newTLSServer(t, nil)
+	client := httpsClient([]tls.CurveID{tls.X25519MLKEM768}, tls.VersionTLS13, tls.VersionTLS13)
+	state := getTLS(t, client, addr)
+	if state.CurveID != tls.X25519MLKEM768 {
+		t.Errorf("ausgehandeltes Verfahren = %s, erwartet Go-Standard X25519MLKEM768", state.CurveID)
+	}
+}
+
+func TestServerPQCDefaultAllowsClassicalClient(t *testing.T) {
+	addr := newTLSServer(t, nil)
+	client := httpsClient([]tls.CurveID{tls.CurveP256}, tls.VersionTLS12, tls.VersionTLS12)
+	state := getTLS(t, client, addr)
+	if state.CurveID != tls.CurveP256 {
+		t.Errorf("ausgehandeltes Verfahren = %s, erwartet CurveP256", state.CurveID)
+	}
+}
+
+func TestServerPQCEnabledAcceptsDefaultClient(t *testing.T) {
+	addr := newTLSServer(t, boolPtr(true))
+	// Ein Client ohne eigene CurvePreferences entspricht dem Standardverhalten
+	// aktueller Browser und Go-Anwendungen.
+	state := getTLS(t, httpsClient(nil, 0, 0), addr)
+	if state.Version < tls.VersionTLS12 {
+		t.Errorf("TLS-Version = %s, erwartet mindestens TLS 1.2", tls.VersionName(state.Version))
+	}
+}
+
+func isPostQuantumCurve(curve tls.CurveID) bool {
+	switch curve {
+	case tls.X25519MLKEM768, tls.SecP256r1MLKEM768, tls.SecP384r1MLKEM1024, tls.MLKEM1024:
+		return true
+	default:
+		return false
+	}
+}
+
+func containsCurve(curves []tls.CurveID, want tls.CurveID) bool {
+	for _, curve := range curves {
+		if curve == want {
+			return true
+		}
+	}
+	return false
+}
+
 func TestServerUseAfterStartPanics(t *testing.T) {
 	server := newTestServer(t)
 	if err := server.Start(); err != nil {

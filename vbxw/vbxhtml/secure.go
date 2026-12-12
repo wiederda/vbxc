@@ -27,9 +27,9 @@ import (
 
 	"vbxc/lexer"
 	"vbxc/stdlib"
-	"vbxc/stdlib/web"
 	"vbxc/token"
 	"vbxc/value"
+	"vbxc/vbxw/web"
 )
 
 const (

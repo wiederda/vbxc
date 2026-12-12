@@ -74,6 +74,10 @@ type TLSConfig struct {
 	Enabled bool   `json:"enabled"`
 	Cert    string `json:"cert"`
 	Key     string `json:"key"`
+
+	// PQC steuert den hybriden Schlüsselaustausch. Nil bedeutet, dass das
+	// bisherige TLS-Verhalten unverändert bleibt.
+	PQC *bool `json:"pqc,omitempty"`
 }
 
 // SessionConfig steuert die Lebensdauer von Sessions.

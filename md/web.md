@@ -10,8 +10,10 @@ liefern sie einen Fehlerwert.
 ```
 
 Die Anfrage- und Antwortdaten sind von der Serverimplementierung getrennt: Die
-neutralen Typen liegen in `stdlib/web`, die Anbindung an Go-`net/http` nur im
-Server (`vbxw`). `api` bleibt ausschließlich für die VBXD-HTTP-API
+neutralen Typen liegen in `vbxw/web`, die VBX-Funktionen und ihre Registrierung
+in `vbxw/namespaces/web`, die Anbindung an Go-`net/http` nur im Server
+(`vbxw`). Der Namespace `web` gehört ausschließlich zu VBXW; VBXC und VBXR
+registrieren ihn nicht. `api` bleibt ausschließlich für die VBXD-HTTP-API
 reserviert.
 
 ---
@@ -567,7 +569,9 @@ verändert. Tokens aus Query-Parametern werden nicht akzeptiert.
   `X-CSRF-Token` vorgesehen. Tokens aus Query-Parametern werden abgelehnt.
 - Die Bind-Adresse steht in `server.address` der `config.json`; Standard ist
   `0.0.0.0`. Für rein lokalen Betrieb `127.0.0.1` setzen und TLS über
-  `server.tls` aktivieren. `X-Forwarded-*`-Header werden nicht automatisch
+  `server.tls` aktivieren. `server.tls.pqc: true` bietet zusätzlich den
+  hybriden PQC-Schlüsselaustausch `X25519MLKEM768` an; `false` beschränkt sich
+  auf klassische Verfahren. `X-Forwarded-*`-Header werden nicht automatisch
   vertraut.
 - Dateien werden nur aus dem in `server.root` freigegebenen
   Dokumentenverzeichnis ausgeliefert; Dotfiles und Pfadausbrüche sind

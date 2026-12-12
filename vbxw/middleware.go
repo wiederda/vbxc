@@ -1,6 +1,7 @@
 package vbxw
 
 import (
+	"crypto/tls"
 	"log/slog"
 	"net"
 	"net/http"
@@ -53,13 +54,20 @@ func LogRequests(logger *slog.Logger) Middleware {
 			start := time.Now()
 			recorder := &responseRecorder{ResponseWriter: w, status: http.StatusOK}
 			next.ServeHTTP(recorder, r)
-			logger.Info("Anfrage",
+			attrs := []any{
 				"method", r.Method,
 				"path", redactedRequestURI(r.URL),
 				"status", recorder.status,
 				"bytes", recorder.bytes,
 				"duration", time.Since(start),
-				"remote", clientIP(r.RemoteAddr))
+				"remote", clientIP(r.RemoteAddr),
+			}
+			if r.TLS != nil {
+				attrs = append(attrs,
+					"tls_version", tls.VersionName(r.TLS.Version),
+					"tls_curve", r.TLS.CurveID.String())
+			}
+			logger.Info("Anfrage", attrs...)
 		})
 	}
 }

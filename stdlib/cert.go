@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_cert
+
 // ------------------------
 // stdlib_cert.go
 // ------------------------

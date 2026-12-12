@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_env
+
 package stdlib
 
 import (

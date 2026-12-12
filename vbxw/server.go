@@ -115,8 +115,9 @@ func (s *Server) Start() error {
 			return fmt.Errorf("vbxw: TLS: %w", err)
 		}
 		ln = tls.NewListener(ln, &tls.Config{
-			Certificates: []tls.Certificate{certificate},
-			MinVersion:   tls.VersionTLS12,
+			Certificates:     []tls.Certificate{certificate},
+			MinVersion:       tls.VersionTLS12,
+			CurvePreferences: s.cfg.TLS.curvePreferences(),
 		})
 	}
 

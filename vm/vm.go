@@ -16,7 +16,6 @@ import (
 
 	"vbxc/bytecode"
 	"vbxc/jit"
-	"vbxc/plugin"
 	"vbxc/stdlib"
 	"vbxc/token"
 	"vbxc/value"
@@ -165,7 +164,7 @@ func (vm *VM) Run(c *bytecode.Chunk) (err error) {
 	// (plugins/<name>.wasm,Suchpfad siehe Dokumentation des Pakets plugin).
 	// Gilt für alle Bytecode-Pfade (vbxc datei.vbb, vbxr, JIT an/aus);
 	// lädt nichts, wenn keine Module hinterlegt sind.
-	if err := plugin.LoadModules(c.Modules); err != nil {
+	if err := loadPluginModules(c.Modules); err != nil {
 		return err
 	}
 	vm.modules = make(map[string]bool, len(c.Modules))

@@ -43,7 +43,6 @@ Ein VBX-Skript direkt ausführen:
 
 ```bash
 vbxc script.vb
-vbxc run script.vb
 ```
 
 Direkt ausgeführt werden nur VBXR-kompatible Programme. Ein Programm mit
@@ -74,6 +73,22 @@ VBXR stellt das Dienst-Modul `api` nicht bereit; interaktive Programme nutzen
 für HTTP-Aufrufe die `net.*`-Funktionen.
 
 Weitere Informationen: [VBXD – Dienst-Runtime](docs/VBXD.md).
+
+### Eigenständige Programme
+
+Ein Programm lässt sich als einzelne ausführbare Datei bauen – ohne VBXR und
+ohne Installation auf dem Zielsystem:
+
+```bash
+vbxc build windows script.vb --standalone -o script.exe
+vbxc build linux   script.vb --standalone -o script
+```
+
+VBXC ermittelt die benötigten Namensräume und bettet das kleinste passende
+Runtime-Profil ein (etwa 6 MB für Kernprogramme, 30 MB für alle Namensräume).
+Für den Build ist keine Go-Toolchain nötig. Dienstprogramme (`OnStart`/`OnStop`),
+`#use api`, `#use timer` und WASM-Plugins sind nicht enthalten; sie gehören zu
+VBXD. Details: [VBXC – Standalone-Programme](docs/VBXC.md#44-standalone-programme).
 
 ### Webserver
 

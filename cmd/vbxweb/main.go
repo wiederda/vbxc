@@ -3,7 +3,7 @@
 // Der Befehl ist bewusst unabhängig von VBXD: Er lädt die .vbb, führt das
 // Hauptprogramm einmal aus und ruft für jede HTTP-Anfrage die konfigurierte
 // Handlerprozedur auf. Anfrage- und Antwortdaten stellt das Modul "web" bereit
-// (vbxc/stdlib/web); dieser Befehl ist der einzige Teil, der net/http kennt.
+// (vbxc/vbxw); dieser Befehl ist der einzige Teil, der net/http kennt.
 package main
 
 import (
@@ -25,8 +25,9 @@ import (
 
 	"vbxc/bytecode"
 	"vbxc/jit"
-	webpkg "vbxc/stdlib/web"
 	"vbxc/value"
+	_ "vbxc/vbxw/namespaces/web"
+	webpkg "vbxc/vbxw/web"
 	"vbxc/vm"
 )
 

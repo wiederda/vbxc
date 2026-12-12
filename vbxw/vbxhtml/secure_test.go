@@ -15,7 +15,7 @@ import (
 	"testing"
 	texttemplate "text/template"
 
-	"vbxc/stdlib/web"
+	"vbxc/vbxw/web"
 )
 
 func compileSecurePage(t *testing.T, source string) error {

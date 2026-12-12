@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_timer
+
 // Timer- und Ereignisfunktionen für Dienstprogramme.
 //
 // Die Funktionen gehören zum optionalen Modul "timer" (#use timer) und werden

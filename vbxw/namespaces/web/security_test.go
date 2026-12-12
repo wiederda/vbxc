@@ -1,4 +1,4 @@
-package stdlib
+package web
 
 import (
 	"bytes"
@@ -7,8 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	webpkg "vbxc/stdlib/web"
 	valpkg "vbxc/value"
+	webpkg "vbxc/vbxw/web"
 )
 
 func TestWebCSRFBuiltins(t *testing.T) {

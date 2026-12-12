@@ -1,9 +1,18 @@
 package configfile
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 var containerEnvNames = []string{
@@ -14,6 +23,7 @@ var containerEnvNames = []string{
 	EnvTLSEnabled,
 	EnvTLSCert,
 	EnvTLSKey,
+	EnvTLSPQC,
 	EnvLogLevel,
 	EnvLogTarget,
 }
@@ -231,4 +241,104 @@ func TestListenersNative(t *testing.T) {
 	if !listeners[0].TLS.Enabled {
 		t.Error("HTTPS-Listener hat kein TLS")
 	}
+}
+
+func TestLoadContainerPQCOptional(t *testing.T) {
+	certFile, keyFile := writeContainerCertificate(t)
+	cases := []struct {
+		name  string
+		value string
+		want  *bool
+	}{
+		{"fehlt", "", nil},
+		{"true", "true", boolPointer(true)},
+		{"false", "false", boolPointer(false)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearContainerEnv(t)
+			t.Setenv(EnvWebRoot, containerRoot(t))
+			t.Setenv(EnvTLSEnabled, "true")
+			t.Setenv(EnvTLSCert, certFile)
+			t.Setenv(EnvTLSKey, keyFile)
+			t.Setenv(EnvTLSPQC, tc.value)
+
+			cfg, err := LoadContainer()
+			if err != nil {
+				t.Fatalf("LoadContainer: %v", err)
+			}
+			got := cfg.Server.TLS.PQC
+			switch {
+			case tc.want == nil && got != nil:
+				t.Errorf("PQC = %v, erwartet nil", *got)
+			case tc.want != nil && got == nil:
+				t.Errorf("PQC fehlt, erwartet %v", *tc.want)
+			case tc.want != nil && *got != *tc.want:
+				t.Errorf("PQC = %v, erwartet %v", *got, *tc.want)
+			}
+		})
+	}
+}
+
+func TestLoadContainerRejectsInvalidPQC(t *testing.T) {
+	certFile, keyFile := writeContainerCertificate(t)
+	clearContainerEnv(t)
+	t.Setenv(EnvWebRoot, containerRoot(t))
+	t.Setenv(EnvTLSEnabled, "true")
+	t.Setenv(EnvTLSCert, certFile)
+	t.Setenv(EnvTLSKey, keyFile)
+	t.Setenv(EnvTLSPQC, "vielleicht")
+
+	if _, err := LoadContainer(); err == nil {
+		t.Fatal("ungültiger PQC-Wert wurde akzeptiert")
+	}
+}
+
+func TestLoadContainerIgnoresPQCWithoutTLS(t *testing.T) {
+	clearContainerEnv(t)
+	t.Setenv(EnvWebRoot, containerRoot(t))
+	t.Setenv(EnvTLSPQC, "vielleicht")
+
+	cfg, err := LoadContainer()
+	if err != nil {
+		t.Fatalf("LoadContainer: %v", err)
+	}
+	if cfg.Server.TLS.PQC != nil {
+		t.Errorf("PQC wurde ohne TLS übernommen: %v", *cfg.Server.TLS.PQC)
+	}
+}
+
+// writeContainerCertificate erzeugt ein temporäres TLS-Paar für Tests.
+func writeContainerCertificate(t *testing.T) (certFile, keyFile string) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "localhost"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	certFile = filepath.Join(dir, "cert.pem")
+	keyFile = filepath.Join(dir, "key.pem")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certFile, keyFile
 }

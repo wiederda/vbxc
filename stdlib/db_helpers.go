@@ -1,3 +1,5 @@
+//go:build !vbx_trim || vbxns_db
+
 // ----------------------------------------
 // helper_sql.go | mssql, postgres, sqlite
 // ----------------------------------------
