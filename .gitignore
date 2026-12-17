@@ -1,5 +1,10 @@
 /build/
-/beispiele/
+/beispiele/*
+!/beispiele/README.md
+!/beispiele/vbxd-testskripte/
+!/beispiele/vbxd-testskripte/**
+!/beispiele/vbxw-testskripte/
+!/beispiele/vbxw-testskripte/**
 /_old/
 /_neu/
 *.old
@@ -24,6 +29,10 @@ DESIGN.md
 /secrets/
 /_Testskripte/
 /Aufträge/
+/beispiele/
+
+!/beispiele/vbxd-testskripte/vbxd.json
+!/beispiele/vbxw-testskripte/config.json
 !/deploy/vbxd/vbxd.json
 ./vbxw/test
 compose.vbxd.yaml
