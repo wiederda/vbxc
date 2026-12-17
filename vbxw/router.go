@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
 // Middleware umhüllt einen Handler. Chain wendet die Middleware von außen
@@ -54,13 +55,17 @@ type route struct {
 // Der Router ist nach dem Aufbau nebenläufig lesbar.
 type Router struct {
 	mu       sync.RWMutex
-	routes   []*route
+	routes   atomic.Pointer[routeTable]
 	notFound http.Handler
 }
 
+type routeTable struct{ routes []*route }
+
 // NewRouter erzeugt einen leeren Router.
 func NewRouter() *Router {
-	return &Router{}
+	r := &Router{}
+	r.routes.Store(&routeTable{})
+	return r
 }
 
 // Handle registriert einen Handler. method "*" passt auf jede Methode.
@@ -86,12 +91,16 @@ func (r *Router) Handle(method, pattern string, h http.Handler) {
 		panic("vbxw: " + err.Error())
 	}
 	r.mu.Lock()
-	r.routes = append(r.routes, &route{
+	current := r.routes.Load()
+	updated := make([]*route, len(current.routes)+1)
+	copy(updated, current.routes)
+	updated[len(current.routes)] = &route{
 		method:   method,
 		pattern:  pattern,
 		segments: segments,
 		handler:  h,
-	})
+	}
+	r.routes.Store(&routeTable{routes: updated})
 	r.mu.Unlock()
 }
 
@@ -131,9 +140,9 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 
 	r.mu.RLock()
-	routes := append([]*route(nil), r.routes...)
 	notFound := r.notFound
 	r.mu.RUnlock()
+	routes := r.routes.Load().routes
 
 	allowed := map[string]bool{}
 	pathMatched := false

@@ -378,8 +378,16 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("log.rotation: %w", err)
 	}
 	if strings.TrimSpace(c.API.Bind) != "" {
-		if _, _, err := net.SplitHostPort(c.API.Bind); err != nil {
+		host, _, err := net.SplitHostPort(c.API.Bind)
+		if err != nil {
 			return fmt.Errorf("api.bind %q ist keine gültige Adresse host:port: %w", c.API.Bind, err)
+		}
+		if c.API.Enabled && !c.API.Authentication.Enabled && strings.TrimSpace(c.API.APIKey) == "" {
+			ip := net.ParseIP(strings.Trim(host, "[]"))
+			loopback := strings.EqualFold(host, "localhost") || (ip != nil && ip.IsLoopback())
+			if !loopback {
+				return errors.New("api.bind: eine erreichbare HTTP-API benötigt Authentifizierung; api.authentication.enabled aktivieren oder ausschließlich an localhost binden")
+			}
 		}
 	}
 	for _, m := range c.API.AllowedMethods {

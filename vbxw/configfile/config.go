@@ -110,7 +110,7 @@ func Default() File {
 			Port:    0,
 		},
 		Session:  SessionConfig{Timeout: defaultSessionTimeout.String()},
-		Request:  RequestConfig{MaxBody: defaultMaxBody, CSRF: false},
+		Request:  RequestConfig{MaxBody: defaultMaxBody, CSRF: true},
 		Shutdown: ShutdownConfig{Timeout: defaultShutdown.String()},
 		Logging:  LoggingConfig{Level: defaultLogLevel},
 	}

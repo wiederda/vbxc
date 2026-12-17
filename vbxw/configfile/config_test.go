@@ -47,8 +47,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Request.MaxBody != 1048576 {
 		t.Errorf("request.max_body = %d", cfg.Request.MaxBody)
 	}
-	if cfg.Request.CSRF {
-		t.Error("request.csrf ist standardmäßig aktiv")
+	if !cfg.Request.CSRF {
+		t.Error("request.csrf muss standardmäßig aktiv sein")
 	}
 	if cfg.Level().String() != "INFO" {
 		t.Errorf("level = %s", cfg.Level())

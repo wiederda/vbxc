@@ -455,6 +455,15 @@ func cutUseDirective(line string) (string, bool) {
 
 var lineNumberPattern = regexp.MustCompile(`Zeile (\d+)`)
 
+// webModules sind die optionalen stdlib-Module, deren Funktionen typische
+// Webanwendungsaufgaben abdecken. Administrations- und Systemmodule bleiben
+// außerhalb von VBXW-Seiten.
+var webModules = map[string]struct{}{
+	"array": {}, "convert": {}, "crypt": {}, "date": {}, "db": {},
+	"debug": {}, "file": {}, "folder": {}, "json": {}, "map": {}, "math": {},
+	"net": {}, "password": {}, "smtp": {}, "string": {}, "template": {}, "web": {},
+}
+
 // originalSource liefert die Herkunft einer generierten Zeile. Liegt keine
 // Zuordnung vor, bleibt die Zeilennummer unverändert.
 func originalSource(lineMap []sourceRef, n int) sourceRef {
@@ -566,11 +575,15 @@ func compileExpandedPage(name, src string, origins []sourceRef) (*page, error) {
 	}
 	modules = withModule(modules, "web")
 	for _, module := range modules {
-		if strings.EqualFold(module, "api") {
+		name := strings.ToLower(strings.TrimSpace(module))
+		if name == "api" {
 			return nil, fmt.Errorf("das Modul api gehört zu VBXD und steht in VBXW nicht zur Verfügung")
 		}
-		if strings.EqualFold(module, secureModule) {
+		if name == secureModule {
 			return nil, fmt.Errorf("das Modul %s ist intern und darf nicht verwendet werden", secureModule)
+		}
+		if _, ok := webModules[name]; !ok {
+			return nil, fmt.Errorf("das Modul %s ist in VBXW nicht freigegeben", module)
 		}
 	}
 	if len(secureRoots) > 0 {

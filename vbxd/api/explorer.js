@@ -13,9 +13,43 @@
   var routeFilter = document.getElementById("route-filter");
   var methodFilter = document.getElementById("method-filter");
   var routeCount = document.getElementById("route-count");
+  var serverURL = document.getElementById("server-url");
+  var authorizeButton = document.getElementById("authorize-button");
+  var authorizeLabel = document.getElementById("authorize-label");
+  var authorizationDialog = document.getElementById("authorization-dialog");
+  var globalTokenInput = document.getElementById("global-bearer-token");
+  var globalBearerToken = "";
 
   var operations = [];
   var groups = [];
+
+  serverURL.textContent = window.location.origin;
+
+  function updateAuthorizationButton() {
+    var authorized = globalBearerToken !== "";
+    authorizeLabel.textContent = authorized ? "Authorized" : "Authorize";
+    authorizeButton.classList.toggle("is-authorized", authorized);
+    authorizeButton.setAttribute("aria-label", authorized ? "Bearer-Token gesetzt" : "Bearer-Token eingeben");
+  }
+
+  authorizeButton.addEventListener("click", function () {
+    globalTokenInput.value = globalBearerToken;
+    authorizationDialog.showModal();
+    globalTokenInput.focus();
+  });
+  document.getElementById("authorization-close").addEventListener("click", function () {
+    authorizationDialog.close();
+  });
+  document.getElementById("authorization-clear").addEventListener("click", function () {
+    globalBearerToken = "";
+    globalTokenInput.value = "";
+    updateAuthorizationButton();
+  });
+  document.getElementById("authorization-save").addEventListener("click", function () {
+    globalBearerToken = globalTokenInput.value.trim();
+    updateAuthorizationButton();
+    authorizationDialog.close();
+  });
 
   function methodClass(method) {
     switch (String(method || "").toUpperCase()) {
@@ -339,7 +373,7 @@
 
     var tokenHint = document.createElement("p");
     tokenHint.className = "hint";
-    tokenHint.textContent = "Der Token wird nur im Arbeitsspeicher dieser Seite gehalten und nicht persistent im Browser gespeichert.";
+    tokenHint.textContent = "Optionaler Token nur für diesen Endpunkt. Er überschreibt den globalen Authorize-Token und wird nicht gespeichert.";
     fields.appendChild(tokenHint);
 
     var bodyInput = createTextarea("body-input-" + index, 6, "{ }");
@@ -465,7 +499,7 @@
         return;
       }
 
-      var token = bearerInput.value.trim();
+      var token = bearerInput.value.trim() || globalBearerToken;
       if (token) {
         headerMap.set("Authorization", "Bearer " + token);
       }

@@ -22,10 +22,12 @@ Sicherheitsarchitektur.
 | `json` | freigegeben, optional | `#use json` |
 | `Secure Dim` | freigegeben, VBXW-spezifisch | Sprachmittel in `<vbx>`-Blöcken |
 
-Die Freigabe ist eine Nutzungsentscheidung. Sie ist **keine technische Sperre**
-anderer Namespaces: VBXW lehnt beim Übersetzen weiterhin nur `api` und den
-internen Secure-Namespace ab. Eine Allowlist für alle übrigen Namespaces ist
-ein separater, noch nicht umgesetzter Punkt (Abschnitt 6).
+VBXW prüft optionale `#use`-Module beim Übersetzen gegen eine feste Allowlist.
+Freigegeben sind `convert`, `crypt`, `db`, `debug`, `json`, `map`, `net`,
+`password`, `smtp`, `string` und `template`; `web` wird automatisch ergänzt.
+Andere optionale Module sowie `api` und der interne Secure-Namespace werden
+abgelehnt. Die allgemeinen Standardmodule und globalen Funktionen bleiben
+unabhängig von `#use` verfügbar.
 
 `net` und `json` liegen in `stdlib` und sind damit auch in VBXC, VBXR und VBXD
 vorhanden. Die hier beschriebenen Regeln gelten für den Einsatz in VBXW-Seiten.
@@ -337,21 +339,18 @@ End If
 
 ## 6. Sicherheitsgrenzen dieser Freigabe
 
-- **Keine Modul-Allowlist:** Die Freigabe von `net` und `json` ändert nichts
-  daran, dass VBXW technisch weiterhin fast jeden Namespace über `#use`
-  erreichbar lässt, darunter `proc`, `service`, `reg`, `computer` und `ssh`.
-  Seiten bleiben vertrauenswürdiger Anwendungscode.
+- **Feste Freigabe statt Website-Rechten:** Die Allowlist gilt für alle VBXW-
+  Seiten gemeinsam und kann nicht pro Website oder Route eingeschränkt werden.
+  Die Standardmodule `app`, `file` und `folder` sind außerdem unabhängig von
+  `#use` verfügbar; Seiten bleiben vertrauenswürdiger Anwendungscode.
 - **Keine Härtung von `net`:** Größenlimits, harte Timeouts für
   `net.Download`, eine Ziel-Allowlist und SSRF-Schutz sind nicht umgesetzt.
 - **Keine Isolation der JSON-Engine:** Der globale Zustand bleibt bestehen.
 - **Kein Plugin-Konzept:** WASM-Plugins werden weiterhin über `#use` geladen,
   laufen im Prozess und sind nicht pro Website isoliert.
 
-Empfohlene Folgemaßnahmen (separate Aufträge):
-
-1. Modul-Allowlist in der VBXW-Konfiguration, standardmäßig restriktiv, mit
-   Ausnahme der permanenten Module und von `net`/`json`.
-2. Härtung der ausgehenden HTTP-Aufrufe: Antwortgrößenlimit, harte Timeouts,
-   Ziel- und Redirect-Policy.
-3. Korrektur von `net.Html` (Modul `Encode`), `net.Status` (vertauschte
-   Registerfelder) und `net.Resolve` (unbedingtes `:53`).
+Mögliche nächste Schritte sind die konfigurierbare Freigabe pro Website und
+die Härtung ausgehender HTTP-Aufrufe mit Antwortgrößenlimit, festen Timeouts
+und Ziel-/Redirect-Policy. Bekannte `net`-Grenzen sind `net.Html` (Modul
+`Encode`), `net.Status` (vertauschte Registerfelder) und `net.Resolve`
+(unbedingtes `:53`).

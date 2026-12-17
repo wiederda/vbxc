@@ -285,7 +285,7 @@ Dokumentenverzeichnis oder TLS gibt es nicht.
   },
   "request": {
     "max_body": 1048576,
-    "csrf": false
+    "csrf": true
   },
   "shutdown": {
     "timeout": "10s"
@@ -320,7 +320,7 @@ Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
 | `server.tls` | `pqc` | Hybriden PQC-Schlüsselaustausch aktivieren (`true`) oder auf klassische Verfahren beschränken (`false`); fehlt: Go-Standard |
 | `session` | `timeout` | Lebensdauer einer Session |
 | `request` | `max_body` | Maximale Größe des Request-Bodys in Bytes |
-| `request` | `csrf` | Zentrale CSRF-Prüfung für `POST`, `PUT`, `PATCH` und `DELETE` aktivieren |
+| `request` | `csrf` | Zentrale CSRF-Prüfung für `POST`, `PUT`, `PATCH` und `DELETE`; Standard `true` |
 | `shutdown` | `timeout` | Frist für geordnetes Beenden |
 | `logging` | `level` | `debug`, `info`, `warning` oder `error` |
 
@@ -332,7 +332,8 @@ Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
 - Dokumentenverzeichnis: `./www`
 - Session-Lebensdauer: `30m`
 - Maximale Request-Größe: `1048576` Bytes
-- CSRF-Prüfung: deaktiviert
+- Multipart-Anfrage: höchstens 1000 Formularfelder und Dateien zusammen
+- CSRF-Prüfung: aktiviert (mit `request.csrf: false` ausdrücklich abschaltbar)
 - Shutdown-Frist: `10s`
 - Log-Level: `info`
 - `server.tls.pqc` fehlt: Das TLS-Verhalten bleibt unverändert; es gelten die
@@ -599,9 +600,10 @@ diese Plattform.
 - Der VBX-Code einer Seite läuft mit denselben Rechten wie der Serverprozess
   und kann die Standardmodule (etwa `file.*`) verwenden. Seiten sind deshalb
   vertrauenswürdiger Anwendungscode, kein fremder Inhalt.
-- CSRF-Schutz: `request.csrf: true` aktiviert die zentrale Prüfung für
-  `POST`, `PUT`, `PATCH` und `DELETE`; `GET`, `HEAD` und `OPTIONS` sind
-  ausgenommen. Formulare geben den sessiongebundenen Token mit
+- CSRF-Schutz: standardmäßig aktiv; `request.csrf: false` schaltet die zentrale
+  Prüfung ausdrücklich aus. Sie gilt für `POST`, `PUT`, `PATCH` und `DELETE`;
+  `GET`, `HEAD` und `OPTIONS` sind ausgenommen. Formulare geben den
+  sessiongebundenen Token mit
   `web.CSRFField()` aus, AJAX nutzt den Header `X-CSRF-Token`. Fehlende oder
   ungültige Tokens werden vor der Seitenausführung mit `403` abgelehnt;
   Tokens aus Query-Parametern werden nicht akzeptiert.

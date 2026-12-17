@@ -519,8 +519,11 @@ Voraussetzungen und Grenzen:
   Operationskarten mit methodenfarbigen Zeilen und dem Testclient direkt am
   jeweiligen Endpunkt. Die Einträge sind nach Methode und Pfad
   filterbar; der Testclient führt Requests erst nach `Try it out` und `Execute`
-  aus. Der Explorer gehört fest zur aktivierten API und wird ausschließlich
-  über `api.enabled` ein- oder ausgeschaltet; eine eigene
+  aus. Über `Authorize` lässt sich ein Bearer-Token global für geschützte
+  Endpunkte setzen; ein Token direkt am Endpunkt überschreibt diese Vorgabe.
+  Tokens bleiben nur im Arbeitsspeicher der Seite. Der Explorer gehört fest zur
+  aktivierten API und wird ausschließlich über `api.enabled` ein- oder
+  ausgeschaltet; eine eigene
   Explorer-Konfiguration gibt es nicht.
 - **Geordnetes Beenden.** `docker stop` sendet SIGTERM und wird verarbeitet.
   `stop_grace_period` in Compose ist größer als `shutdown_timeout`
@@ -602,6 +605,10 @@ Explorer-Konfiguration gibt es nicht.
   erreichbar. Eine konkrete interne Netzwerkadresse ist zulässig, eine reguläre
   Bindung an `0.0.0.0` ist nicht vorgesehen. Für Internetzugriff ist ein
   vorgeschalteter Reverse Proxy erforderlich.
+- Eine aktivierte API ohne Authentifizierung darf nur an eine Loopback-Adresse
+  (`localhost`, `127.0.0.1` oder `::1`) binden. Bei einer anderen Bind-Adresse
+  muss `api.authentication.enabled` oder der Legacy-Schlüssel `api.api_key`
+  gesetzt sein.
 - `api.authentication.enabled` aktiviert die Prüfung über `X-API-Key` oder
   `Authorization: Bearer <schlüssel>`.
 - Schreibende Methoden (`POST`, `PUT`, `PATCH`, `DELETE`) benötigen einen

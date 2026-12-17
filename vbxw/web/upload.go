@@ -16,6 +16,11 @@ import (
 // einem Multipart-Anfragetext, wenn kein eigener Wert angegeben ist.
 const DefaultMaxUpload int64 = 8 << 20
 
+// MaxMultipartParts begrenzt die Zahl der Formularfelder und Dateien pro
+// Anfrage, damit viele winzige Teile keinen übermäßigen Zuordnungsaufwand
+// verursachen.
+const MaxMultipartParts = 1000
+
 // Upload ist eine hochgeladene Datei. Der Inhalt liegt im Arbeitsspeicher;
 // die Größe ist durch die Grenze des Hostprogramms begrenzt.
 type Upload struct {
@@ -59,6 +64,7 @@ func (r *Request) ParseMultipart(maxMemory int64) error {
 	}
 
 	reader := multipart.NewReader(bytes.NewReader(r.Body), boundary)
+	parts := 0
 	for {
 		part, err := reader.NextPart()
 		if err == io.EOF {
@@ -66,6 +72,11 @@ func (r *Request) ParseMultipart(maxMemory int64) error {
 		}
 		if err != nil {
 			return err
+		}
+		parts++
+		if parts > MaxMultipartParts {
+			_ = part.Close()
+			return fmt.Errorf("multipart: mehr als %d Teile", MaxMultipartParts)
 		}
 		name := part.FormName()
 		if name == "" {

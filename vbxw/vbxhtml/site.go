@@ -182,8 +182,7 @@ func (s *Site) servePage(w http.ResponseWriter, r *http.Request, file string) {
 	req.RemoteIP = clientIP(r.RemoteAddr)
 	req.Proto = r.Proto
 	req.Host = r.Host
-	//req.TLS = r.TLS
-	//req.Secure = r.TLS != nil
+	req.Secure = r.TLS != nil
 	req.Cookies = web.ParseCookieHeader(r.Header.Get("Cookie"))
 	if err := req.ParseQuery(); err != nil {
 		http.Error(w, "ungültiger Query-String", http.StatusBadRequest)

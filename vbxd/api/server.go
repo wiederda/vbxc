@@ -108,6 +108,9 @@ type Server struct {
 	cfg     Config
 	log     Logger
 	handler func(host.APIRequest, string) host.APIResponse
+	// allowedMethods wird einmal beim Erstellen normalisiert. Die HTTP-Anfrage
+	// läuft dadurch nicht bei jeder Prüfung die konfigurierte Liste durch.
+	allowedMethods map[string]struct{}
 
 	mu      sync.RWMutex
 	routes  []Route
@@ -134,7 +137,11 @@ func New(cfg Config, log Logger, handler func(host.APIRequest, string) host.APIR
 	if cfg.StartedAt.IsZero() {
 		cfg.StartedAt = time.Now()
 	}
-	s := &Server{cfg: cfg, log: log, handler: handler, now: time.Now}
+	allowedMethods := make(map[string]struct{}, len(cfg.AllowedMethods))
+	for _, method := range cfg.AllowedMethods {
+		allowedMethods[strings.ToUpper(strings.TrimSpace(method))] = struct{}{}
+	}
+	s := &Server{cfg: cfg, log: log, handler: handler, now: time.Now, allowedMethods: allowedMethods}
 	// Die interne Systemroute für den Healthcheck wird immer angelegt. Sie ist
 	// standardmäßig durch die globale Authentifizierung geschützt und kann nur
 	// gezielt über Route ersetzt werden.
@@ -183,14 +190,7 @@ func (s *Server) Route(method, path, handlerName string, requireAuth bool) error
 		return ErrExplorerRouteReserved
 	}
 	if method != "*" {
-		allowed := false
-		for _, m := range s.cfg.AllowedMethods {
-			if strings.EqualFold(m, method) {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
+		if !s.methodAllowed(method) {
 			return fmt.Errorf("Methode %s ist nicht erlaubt", method)
 		}
 	}
@@ -494,12 +494,8 @@ func formatHealthUptime(d time.Duration) string {
 }
 
 func (s *Server) methodAllowed(method string) bool {
-	for _, m := range s.cfg.AllowedMethods {
-		if strings.EqualFold(m, method) {
-			return true
-		}
-	}
-	return false
+	_, ok := s.allowedMethods[strings.ToUpper(strings.TrimSpace(method))]
+	return ok
 }
 
 // allowHeader liefert die Liste der erlaubten Methoden für 405- und
