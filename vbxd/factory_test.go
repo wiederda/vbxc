@@ -1,6 +1,7 @@
 package vbxd
 
 import (
+	"fmt"
 	"os"
 	"testing"
 
@@ -9,9 +10,8 @@ import (
 )
 
 // TestMain installiert für die Runtime-Tests dieselbe API-Implementierung, die
-// auch die Varianten vbxd und vbxd-api beim Prozessstart installieren. Ohne
-// diese Installation würde jede api.Start-Prozedur erwartungsgemäß mit
-// ErrAPIUnavailable abbrechen.
+// auch VBXD beim Prozessstart installiert. Ohne diese Installation würde jede
+// api.Start-Prozedur erwartungsgemäß mit ErrAPIUnavailable abbrechen.
 var testAPIFactory APIFactory
 
 func TestMain(m *testing.M) {
@@ -27,8 +27,18 @@ func TestMain(m *testing.M) {
 			MaxBodyBytes:   cfg.MaxBodyBytes,
 			AccessCheck:    cfg.AccessCheck,
 			ReadAllowed:    &readAllowed,
+			ServiceName:    cfg.ServiceName,
+			StartedAt:      cfg.StartedAt,
+			HealthCheck:    cfg.HealthCheck,
 		}, log, cfg.Handler)
 	}
 	SetAPIFactory(testAPIFactory)
-	os.Exit(m.Run())
+
+	if err := setupTestPublisher(); err != nil {
+		fmt.Fprintf(os.Stderr, "Testherausgeber: %v\n", err)
+		os.Exit(1)
+	}
+	code := m.Run()
+	os.RemoveAll(testPublisherDir)
+	os.Exit(code)
 }

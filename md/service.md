@@ -6,10 +6,11 @@ Alle Funktionen unterstützen optionale Remote-Verwaltung über den `server`-Par
 
 Im VBXD-Dienstbetrieb sind `service.Start`, `service.Stop` und `service.Restart`
 nur erlaubt, wenn die Dienstkonfiguration die Aktion für den betreffenden Dienst
-freigibt (`api.permissions.services`). Die Prüfung gilt auch für direkte Aufrufe
+freigibt (`system_services.allowed`). Die Prüfung gilt auch für direkte Aufrufe
 aus der VBB, nicht nur für HTTP-Handler. Ohne VBXD-Host (etwa unter VBXR)
-entfällt sie. `service.SetStartType`, `service.Install` und `service.Delete`
-sind nicht Teil dieses Berechtigungsmodells.
+entfällt sie. Verweigerte Aktionen und Ausführungsfehler werden im
+VBXD-Protokoll festgehalten. `service.SetStartType`, `service.Install` und
+`service.Delete` sind nicht Teil dieses Berechtigungsmodells.
 
 ---
 

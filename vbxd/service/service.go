@@ -37,22 +37,30 @@ func NormalizeStartType(s string) (string, error) {
 	}
 }
 
-// loadServiceConfig lädt die Konfiguration eines Dienstes. Der bei der
-// Installation hinterlegte vollständige Pfad hat Vorrang vor der Suche im
-// VBXD-Datenverzeichnis. Im Containerbetrieb wird der Pfad über VBXD_CONFIG
-// übergeben, wenn kein Argument angegeben ist.
-func loadServiceConfig(name, configPath string) (*vbxd.Config, string, error) {
-	if strings.TrimSpace(configPath) == "" {
-		configPath = strings.TrimSpace(os.Getenv("VBXD_CONFIG"))
-	}
-	if configPath != "" {
-		cfg, err := vbxd.LoadConfig(configPath)
-		return cfg, configPath, err
+// resolveConfigPath ermittelt den Konfigurationspfad für den Dienststart. Der
+// bei der Installation hinterlegte vollständige Pfad hat Vorrang vor der Suche
+// im VBXD-Datenverzeichnis.
+func resolveConfigPath(name, configPath string) (string, error) {
+	if p := strings.TrimSpace(configPath); p != "" {
+		return p, nil
 	}
 	if strings.TrimSpace(name) == "" {
-		return nil, "", errors.New("kein Dienstname und kein Konfigurationspfad angegeben (VBXD_CONFIG)")
+		return "", errors.New("kein Dienstname und kein Konfigurationspfad angegeben")
 	}
-	return vbxd.LoadConfigByName(name)
+	return vbxd.ConfigPath(name), nil
+}
+
+// loadServiceConfig lädt die Konfiguration eines Dienstes.
+func loadServiceConfig(name, configPath string) (*vbxd.Config, string, error) {
+	path, err := resolveConfigPath(name, configPath)
+	if err != nil {
+		return nil, "", err
+	}
+	cfg, err := vbxd.LoadConfig(path)
+	if err != nil {
+		return nil, path, err
+	}
+	return cfg, path, nil
 }
 
 // executable liefert den Pfad der laufenden Binary.

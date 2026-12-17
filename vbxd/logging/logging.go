@@ -1,20 +1,28 @@
 // Package logging stellt die zentrale Protokollierung von VBXD bereit.
 //
-// Ausgabekanäle: Konsole, Logdatei (mit Größenrotation) und – unter Windows –
-// das Windows-Ereignisprotokoll. Die Kanäle sind unabhängig von der
-// Betriebssystemintegration; die Runtime kann auch ohne Dienst protokollieren.
+// Reguläre Meldungen gehen ausschließlich in die konfigurierte Logdatei.
+// Optional rotiert die Datei nach Größe oder täglich; archivierte Dateien
+// tragen die Endung .log.bak. Unter Windows erhält zusätzlich das
+// Windows-Ereignisprotokoll die festgelegten Fehlerereignisse. Die Kanäle sind
+// unabhängig von der Betriebssystemintegration; die Runtime kann auch ohne
+// Dienst protokollieren.
 package logging
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sort"
 	"strings"
 	"sync"
 	"time"
 
 	"vbxc/host"
+	"vbxc/vbxd/configsize"
 )
 
 // EventSource ist die gemeinsame Windows-Ereignisquelle aller VBX-Dienste.
@@ -61,17 +69,104 @@ type Event struct {
 	Message string
 }
 
+// Rotationsverfahren der Logdatei.
+const (
+	rotationNone  = ""
+	rotationSize  = "size"
+	rotationDaily = "daily"
+
+	// defaultMaxFiles gilt, wenn eine Rotation aktiv ist und max_files fehlt.
+	defaultMaxFiles = 5
+
+	// dateLayout ist der Tagesschlüssel für die tägliche Rotation.
+	dateLayout = "2006-01-02"
+	// archiveStamp ist der Zeitstempel im Namen archivierter Dateien.
+	archiveStamp = "20060102_150405"
+	// archiveSuffix kennzeichnet archivierte Logdateien.
+	archiveSuffix = ".log.bak"
+)
+
+// dailyPoll begrenzt den Warteabstand der täglichen Rotationsprüfung. Der
+// eigentliche Rotationszeitpunkt bleibt lokale Mitternacht; die kurzen
+// Warteabschnitte sorgen dafür, dass Zeitkorrekturen wirksam werden. Tests
+// verkürzen den Wert.
+var dailyPoll = time.Minute
+
+// Rotation konfiguriert die Rotation der Logdatei. Es ist immer höchstens ein
+// Verfahren aktiv; Type ist leer, "size" oder "daily".
+type Rotation struct {
+	Type        string `json:"type,omitempty"`
+	MaxFileSize int64  `json:"max_file_size,omitempty"`
+	MaxFiles    int    `json:"max_files,omitempty"`
+}
+
+// UnmarshalJSON akzeptiert max_file_size sowohl als numerischen Byte-Wert als
+// auch als Zeichenkette mit natürlicher Größenangabe (z. B. "10MiB").
+func (r *Rotation) UnmarshalJSON(data []byte) error {
+	var raw struct {
+		Type        string          `json:"type,omitempty"`
+		MaxFileSize json.RawMessage `json:"max_file_size"`
+		MaxFiles    int             `json:"max_files,omitempty"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return err
+	}
+	*r = Rotation{Type: raw.Type, MaxFiles: raw.MaxFiles}
+	if len(raw.MaxFileSize) == 0 {
+		return nil
+	}
+	size, err := configsize.ParseJSON(raw.MaxFileSize)
+	if err != nil {
+		return fmt.Errorf("log.rotation.max_file_size: %w", err)
+	}
+	r.MaxFileSize = size
+	return nil
+}
+
+// normalizedType liefert das Rotationsverfahren in Kleinschreibung.
+func (r Rotation) normalizedType() string {
+	return strings.ToLower(strings.TrimSpace(r.Type))
+}
+
+// Validate prüft die Rotationskonfiguration. Ohne Type wird nicht rotiert;
+// Größen- und Tagesrotation lassen sich nicht kombinieren.
+func (r Rotation) Validate() error {
+	switch r.normalizedType() {
+	case rotationNone:
+		if r.MaxFileSize != 0 || r.MaxFiles != 0 {
+			return errors.New("max_file_size und max_files erfordern type \"size\" oder \"daily\"")
+		}
+		return nil
+	case rotationSize:
+		if r.MaxFileSize <= 0 {
+			return errors.New("max_file_size muss bei type \"size\" größer als 0 sein")
+		}
+		if r.MaxFiles < 0 {
+			return errors.New("max_files darf nicht negativ sein")
+		}
+		return nil
+	case rotationDaily:
+		if r.MaxFileSize != 0 {
+			return errors.New("max_file_size ist nur bei type \"size\" zulässig; size und daily werden nicht kombiniert")
+		}
+		if r.MaxFiles < 0 {
+			return errors.New("max_files darf nicht negativ sein")
+		}
+		return nil
+	default:
+		return fmt.Errorf("unbekanntes Rotationsverfahren %q (erwartet: size oder daily)", r.Type)
+	}
+}
+
 // Options konfiguriert die Protokollierung.
 type Options struct {
-	Level     string // debug, info, warning, error, critical
-	File      string // Pfad der Logdatei (leer = keine Datei)
-	Console   bool   // Ausgabe auf stderr
-	EventLog  bool   // Windows-Ereignisprotokoll
-	Service   string // Dienstname für EventLog-Einträge
-	MaxSizeMB int    // Rotationsgröße in MiB (ältere Angabe)
-	// MaxSizeBytes hat Vorrang vor MaxSizeMB und erlaubt exakte Größen.
-	MaxSizeBytes int64
-	MaxFiles     int // Anzahl aufbewahrter Dateien (0 = 5)
+	Level    string   // debug, info, warning, error, critical
+	File     string   // Pfad der Logdatei (leer = keine Datei)
+	Service  string   // Dienstname für EventLog-Einträge
+	Rotation Rotation // optionales Rotationsverfahren
+
+	// now ist eine Testhilfe. Ist sie nil, gilt time.Now.
+	now func() time.Time
 }
 
 // ParseLevel wandelt einen Text in einen Schweregrad.
@@ -92,15 +187,22 @@ func ParseLevel(s string) (host.Level, error) {
 	}
 }
 
-// Logger schreibt protokollierte Zeilen in alle konfigurierten Kanäle.
+// Logger schreibt protokollierte Zeilen in die Logdatei und – unter Windows –
+// in das Ereignisprotokoll.
 type Logger struct {
 	mu      sync.Mutex
 	level   host.Level
 	service string
-	console io.Writer
 	file    *rotatingFile
 	events  eventSink
 	closed  bool
+
+	// rotationError merkt sich die zuletzt gemeldete Rotationsstörung, damit
+	// ein dauerhaft fehlschlagender Vorgang keine Log-Endlosschleife erzeugt.
+	rotationError string
+
+	stopDaily chan struct{}
+	dailyDone chan struct{}
 }
 
 // New öffnet die konfigurierten Kanäle.
@@ -110,31 +212,33 @@ func New(opts Options) (*Logger, error) {
 		return nil, err
 	}
 	l := &Logger{level: level, service: strings.TrimSpace(opts.Service)}
-	if opts.Console {
-		l.console = os.Stderr
-	}
 	if strings.TrimSpace(opts.File) != "" {
-		rf, err := newRotatingFile(opts.File, opts.MaxSizeMB, opts.MaxSizeBytes, opts.MaxFiles)
+		rf, err := newRotatingFile(opts.File, opts.Rotation, opts.now)
 		if err != nil {
 			l.Close()
 			return nil, fmt.Errorf("Logdatei %q: %w", opts.File, err)
 		}
 		l.file = rf
 	}
-	if opts.EventLog {
+	if runtime.GOOS == "windows" {
 		sink, err := openEventSink()
 		if err != nil {
 			// Das Ereignisprotokoll ist optional: ohne registrierte Quelle
-			// läuft die Protokollierung über Konsole und Datei weiter.
+			// läuft die Protokollierung über die Logdatei weiter.
 			l.Logf(host.LevelWarning, "Windows-Ereignisprotokoll nicht verfügbar: %v", err)
 		} else {
 			l.events = sink
 		}
 	}
+	if l.file != nil && l.file.rotation == rotationDaily {
+		l.stopDaily = make(chan struct{})
+		l.dailyDone = make(chan struct{})
+		go l.dailyLoop()
+	}
 	return l, nil
 }
 
-// Logf schreibt eine normale Meldung in Konsole und Logdatei. EventLog-Einträge
+// Logf schreibt eine normale Meldung in die Logdatei. EventLog-Einträge
 // entstehen ausschließlich über die Event-Methoden; so bleibt das EventLog auf
 // wichtige Betriebsereignisse beschränkt.
 func (l *Logger) Logf(level host.Level, format string, args ...any) {
@@ -149,30 +253,90 @@ func (l *Logger) Logf(level host.Level, format string, args ...any) {
 	l.writeLocked(level, fmt.Sprintf(format, args...))
 }
 
-// writeLocked schreibt eine Zeile in die normalen Kanäle. Der Aufrufer hält
-// l.mu.
+// writeLocked schreibt eine Zeile in die Logdatei. Der Aufrufer hält l.mu.
 func (l *Logger) writeLocked(level host.Level, msg string) {
-	if level < l.level {
+	if level < l.level || l.file == nil {
 		return
 	}
 	line := fmt.Sprintf("%s [%s] %s\n", time.Now().Format(time.RFC3339), level, msg)
-	if l.console != nil {
-		io.WriteString(l.console, line)
+	if _, err := l.file.Write([]byte(line)); err != nil {
+		l.reportRotationErrorLocked(err)
 	}
-	if l.file != nil {
-		if _, err := l.file.Write([]byte(line)); err != nil && l.console != nil {
-			io.WriteString(l.console, "vbxd: Logdatei nicht beschreibbar: "+err.Error()+"\n")
+}
+
+// reportRotationErrorLocked protokolliert eine Störung bei Rotation,
+// Umbenennung oder Bereinigung direkt in die aktive Logdatei. Die Meldung
+// wiederholt sich erst wieder nach einer erfolgreichen Rotation oder bei einer
+// anderen Ursache; dadurch entsteht keine Endlosschleife.
+func (l *Logger) reportRotationErrorLocked(err error) {
+	if l.file == nil || err == nil {
+		return
+	}
+	msg := err.Error()
+	if msg == l.rotationError {
+		return
+	}
+	l.rotationError = msg
+	line := fmt.Sprintf("%s [%s] Logrotation fehlgeschlagen: %s\n",
+		time.Now().Format(time.RFC3339), host.LevelError, msg)
+	_ = l.file.writeRaw([]byte(line))
+}
+
+// dailyLoop prüft den Tageswechsel und rotiert auch ohne neue Logeinträge.
+func (l *Logger) dailyLoop() {
+	defer close(l.dailyDone)
+	for {
+		now := l.file.now()
+		wait := nextMidnight(now).Sub(now)
+		if wait > dailyPoll {
+			wait = dailyPoll
+		}
+		if wait <= 0 {
+			wait = time.Millisecond
+		}
+		timer := time.NewTimer(wait)
+		select {
+		case <-timer.C:
+			l.rotateDaily()
+		case <-l.stopDaily:
+			timer.Stop()
+			return
 		}
 	}
+}
+
+// rotateDaily rotiert die Logdatei, sobald der lokale Kalendertag gewechselt
+// hat. Schlägt die Rotation fehl, bleibt die aktive Datei weiter nutzbar.
+func (l *Logger) rotateDaily() {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.file == nil {
+		return
+	}
+	now := l.file.now()
+	if now.Format(dateLayout) == l.file.day {
+		return
+	}
+	if l.file.size == 0 {
+		// Eine leere Datei enthält nichts zu archivieren. Der Tageswechsel
+		// wird dennoch vermerkt, damit die Rotation nur einmal geprüft wird.
+		l.file.day = now.Format(dateLayout)
+		return
+	}
+	if err := l.file.rotate(now); err != nil {
+		l.reportRotationErrorLocked(err)
+		return
+	}
+	l.rotationError = ""
 }
 
 // Event schreibt ein Fehlerereignis in das Windows-Ereignisprotokoll.
 //
 // Erfolgreiche Start- und Beendigungsmeldungen sowie Warnungen sind dort nicht
-// vorgesehen; sie gehören in Datei und Konsole und laufen ausschließlich über
-// Logf. Die eingestellte Log-Stufe beeinflusst das Ereignisprotokoll nicht.
-// Damit Fehler bei deaktiviertem Ereignisprotokoll nicht verloren gehen,
-// protokolliert der Aufrufer die Einzelheiten zusätzlich über Logf.
+// vorgesehen; sie gehören in die Logdatei und laufen ausschließlich über Logf.
+// Die eingestellte Log-Stufe beeinflusst das Ereignisprotokoll nicht. Damit
+// Fehler bei fehlendem Ereignisprotokoll nicht verloren gehen, protokolliert
+// der Aufrufer die Einzelheiten zusätzlich über Logf.
 func (l *Logger) Event(ev Event) {
 	if l == nil {
 		return
@@ -313,23 +477,34 @@ func (l *Logger) Criticalf(format string, args ...any) {
 }
 
 // Writer liefert einen io.Writer, der Zeilen als Info protokolliert. VBXD
-// leitet die Programmausgabe (Print/Println) dorthin um, weil ein Dienst
-// keine Konsole besitzt.
+// leitet die Programmausgabe (Print/Println) dorthin um, weil reguläre
+// Meldungen ausschließlich in der Logdatei erscheinen.
 func (l *Logger) Writer() io.Writer {
 	return &lineWriter{log: l}
 }
 
-// Close schließt Datei und Ereignisprotokoll.
+// Close schließt Datei und Ereignisprotokoll und beendet die tägliche Rotation.
 func (l *Logger) Close() error {
 	if l == nil {
 		return nil
 	}
 	l.mu.Lock()
-	defer l.mu.Unlock()
 	if l.closed {
+		l.mu.Unlock()
 		return nil
 	}
 	l.closed = true
+	if l.stopDaily != nil {
+		close(l.stopDaily)
+	}
+	l.mu.Unlock()
+
+	if l.dailyDone != nil {
+		<-l.dailyDone
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
 	var first error
 	if l.file != nil {
 		if err := l.file.Close(); err != nil {
@@ -373,25 +548,32 @@ func (w *lineWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// rotatingFile schreibt in eine Datei und rotiert sie bei Überschreiten der
-// Größe. Die Rotation läuft unter dem Mutex des Loggers.
+// rotatingFile schreibt in eine Datei und archiviert sie nach Größe oder
+// täglichem Zeitplan. Schreibvorgänge und Rotation laufen unter dem Mutex des
+// Loggers.
 type rotatingFile struct {
-	path    string
-	maxSize int64
-	maxKeep int
-	f       *os.File
-	size    int64
+	path     string
+	base     string // Pfad ohne Dateiendung, Grundlage der Archivnamen
+	rotation string
+	maxSize  int64
+	maxKeep  int
+	f        *os.File
+	size     int64
+	day      string
+	now      func() time.Time
 }
 
-func newRotatingFile(path string, maxSizeMB int, maxSizeBytes int64, maxFiles int) (*rotatingFile, error) {
-	if maxSizeBytes <= 0 {
-		if maxSizeMB <= 0 {
-			maxSizeMB = 10
-		}
-		maxSizeBytes = int64(maxSizeMB) << 20
+func newRotatingFile(path string, rot Rotation, now func() time.Time) (*rotatingFile, error) {
+	if err := rot.Validate(); err != nil {
+		return nil, err
 	}
-	if maxFiles <= 0 {
-		maxFiles = 5
+	if now == nil {
+		now = time.Now
+	}
+	kind := rot.normalizedType()
+	maxKeep := rot.MaxFiles
+	if kind != rotationNone && maxKeep <= 0 {
+		maxKeep = defaultMaxFiles
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
@@ -405,53 +587,200 @@ func newRotatingFile(path string, maxSizeMB int, maxSizeBytes int64, maxFiles in
 		f.Close()
 		return nil, err
 	}
-	return &rotatingFile{
-		path:    path,
-		maxSize: maxSizeBytes,
-		maxKeep: maxFiles,
-		f:       f,
-		size:    info.Size(),
-	}, nil
+	r := &rotatingFile{
+		path:     path,
+		base:     strings.TrimSuffix(path, filepath.Ext(path)),
+		rotation: kind,
+		maxSize:  rot.MaxFileSize,
+		maxKeep:  maxKeep,
+		f:        f,
+		size:     info.Size(),
+		day:      now().Format(dateLayout),
+		now:      now,
+	}
+	if kind == rotationDaily {
+		// Der vorhandene Inhalt gehört zu dem Tag, an dem zuletzt
+		// geschrieben wurde. So rotiert eine über Nacht liegengelassene
+		// Datei beim ersten Lauf, während ein Neustart am selben Tag keine
+		// unnötige Rotation auslöst.
+		r.day = info.ModTime().Format(dateLayout)
+	}
+	return r, nil
 }
 
+// Write schreibt die Zeile und rotiert vorher, wenn die Größenrotation greift.
+// Eine fehlgeschlagene Rotation wird als Fehler gemeldet; die Zeile wird
+// trotzdem geschrieben, sofern die aktive Datei wieder geöffnet werden konnte.
 func (r *rotatingFile) Write(p []byte) (int, error) {
-	if r.size+int64(len(p)) > r.maxSize {
-		if err := r.rotate(); err != nil {
+	var rotErr error
+	if r.rotation == rotationSize && r.size+int64(len(p)) > r.maxSize {
+		rotErr = r.rotate(r.now())
+	}
+	if r.f == nil {
+		if err := r.openAppend(); err != nil {
+			if rotErr != nil {
+				return 0, fmt.Errorf("%v; Logdatei erneut öffnen: %w", rotErr, err)
+			}
 			return 0, err
 		}
 	}
 	n, err := r.f.Write(p)
 	r.size += int64(n)
-	return n, err
+	if err != nil {
+		return n, err
+	}
+	return n, rotErr
 }
 
-func (r *rotatingFile) rotate() error {
-	if err := r.f.Close(); err != nil {
-		return err
-	}
-	// Älteste Datei entfernen und die übrigen nummerierten Dateien
-	// weiterrücken: path.N-1 -> path.N.
-	_ = os.Remove(fmt.Sprintf("%s.%d", r.path, r.maxKeep))
-	for i := r.maxKeep - 1; i >= 1; i-- {
-		old := fmt.Sprintf("%s.%d", r.path, i)
-		if _, err := os.Stat(old); err == nil {
-			_ = os.Rename(old, fmt.Sprintf("%s.%d", r.path, i+1))
-		}
-	}
-	if _, err := os.Stat(r.path); err == nil {
-		if err := os.Rename(r.path, r.path+".1"); err != nil {
+// writeRaw schreibt ohne Rotationsprüfung. Er wird für die Meldung über eine
+// fehlgeschlagene Rotation verwendet, damit daraus keine neue Rotation folgt.
+func (r *rotatingFile) writeRaw(p []byte) error {
+	if r.f == nil {
+		if err := r.openAppend(); err != nil {
 			return err
 		}
 	}
-	f, err := os.OpenFile(r.path, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	n, err := r.f.Write(p)
+	r.size += int64(n)
+	return err
+}
+
+// rotate benennt die aktive Datei in eine Archivdatei um und öffnet eine neue
+// aktive Datei. Vorhandene Archive werden gemäß max_files bereinigt.
+func (r *rotatingFile) rotate(now time.Time) error {
+	if r.rotation == rotationNone {
+		return nil
+	}
+	if r.f != nil {
+		_ = r.f.Close()
+		r.f = nil
+	}
+	archive := r.archivePath(now)
+	renameErr := os.Rename(r.path, archive)
+	openErr := r.openAppend()
+	if renameErr != nil {
+		if openErr != nil {
+			return fmt.Errorf("Logdatei rotieren: %v; aktive Datei erneut öffnen: %w", renameErr, openErr)
+		}
+		return fmt.Errorf("Logdatei nach %s umbenennen: %w", filepath.Base(archive), renameErr)
+	}
+	// Die aktive Datei ist umbenannt; der neue Inhalt beginnt bei 0 Byte.
+	r.size = 0
+	r.day = now.Format(dateLayout)
+	if openErr != nil {
+		return fmt.Errorf("neue Logdatei anlegen: %w", openErr)
+	}
+	if err := r.prune(); err != nil {
+		return err
+	}
+	return nil
+}
+
+// archivePath liefert einen eindeutigen Archivnamen nach dem Muster
+// Name_YYYYMMDD_HHMMSS.log.bak. Bei mehreren Rotationen in derselben Sekunde
+// wird ein Zähler ergänzt; die Endung bleibt .log.bak.
+func (r *rotatingFile) archivePath(now time.Time) string {
+	stem := r.base + "_" + now.Format(archiveStamp)
+	candidate := stem + archiveSuffix
+	for i := 1; i < 1000; i++ {
+		if _, err := os.Stat(candidate); err != nil {
+			return candidate
+		}
+		candidate = fmt.Sprintf("%s_%03d%s", stem, i, archiveSuffix)
+	}
+	return fmt.Sprintf("%s_%d%s", stem, now.UnixNano(), archiveSuffix)
+}
+
+// prune löscht die ältesten Archivdateien, bis max_files eingehalten ist. Die
+// aktive Logdatei wird nie gelöscht, weil nur Dateien mit Zeitstempel und der
+// Endung .log.bak berücksichtigt werden.
+func (r *rotatingFile) prune() error {
+	if r.maxKeep <= 0 {
+		return nil
+	}
+	dir := filepath.Dir(r.path)
+	prefix := filepath.Base(r.base) + "_"
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	var archives []string
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if isArchiveName(name, prefix) {
+			archives = append(archives, name)
+		}
+	}
+	sort.Strings(archives)
+	for len(archives) > r.maxKeep {
+		victim := filepath.Join(dir, archives[0])
+		if err := os.Remove(victim); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("Archivdatei %s entfernen: %w", victim, err)
+		}
+		archives = archives[1:]
+	}
+	return nil
+}
+
+// isArchiveName erkennt Dateien des Musters <prefix>YYYYMMDD_HHMMSS[_N].log.bak.
+func isArchiveName(name, prefix string) bool {
+	if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name, archiveSuffix) {
+		return false
+	}
+	stamp := strings.TrimSuffix(strings.TrimPrefix(name, prefix), archiveSuffix)
+	// YYYYMMDD_HHMMSS = 15 Zeichen.
+	if len(stamp) < 15 {
+		return false
+	}
+	for i := 0; i < 15; i++ {
+		if i == 8 {
+			if stamp[i] != '_' {
+				return false
+			}
+			continue
+		}
+		if stamp[i] < '0' || stamp[i] > '9' {
+			return false
+		}
+	}
+	if len(stamp) == 15 {
+		return true
+	}
+	if stamp[15] != '_' || len(stamp) == 16 {
+		return false
+	}
+	for i := 16; i < len(stamp); i++ {
+		if stamp[i] < '0' || stamp[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+// openAppend öffnet die aktive Logdatei zum Anhängen.
+func (r *rotatingFile) openAppend() error {
+	f, err := os.OpenFile(r.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
 	}
 	r.f = f
-	r.size = 0
 	return nil
 }
 
 func (r *rotatingFile) Close() error {
-	return r.f.Close()
+	if r.f == nil {
+		return nil
+	}
+	err := r.f.Close()
+	r.f = nil
+	return err
+}
+
+// nextMidnight liefert den Beginn des nächsten lokalen Kalendertags.
+func nextMidnight(now time.Time) time.Time {
+	loc := now.Location()
+	return time.Date(now.Year(), now.Month(), now.Day()+1, 0, 0, 0, 0, loc)
 }

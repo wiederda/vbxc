@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -67,7 +68,7 @@ func Install(cfg *vbxd.Config, configPath string, opts InstallOptions) error {
 	// der JSON-Konfiguration wird in der Dienstkommandozeile hinterlegt,
 	// damit Windows den Dienst unabhängig vom Arbeitsverzeichnis starten
 	// kann. Die JSON-Datei wird dabei nicht kopiert oder verändert.
-	s, err := m.CreateService(cfg.Name, exe, mcfg, "service", "run", cfg.Name, configPath)
+	s, err := m.CreateService(cfg.Name, exe, mcfg, "--service", cfg.Name, configPath)
 	if err != nil {
 		return fmt.Errorf("Dienst anlegen: %w", err)
 	}
@@ -132,8 +133,37 @@ func setServiceEnvironment(name string, values []string) error {
 	return nil
 }
 
-// Uninstall stoppt und entfernt den Dienst.
+// Uninstall stoppt und entfernt den Dienst. Zum Löschen wird derselbe
+// Aufrufablauf wie bei "sc delete" verwendet: Dienst mit DELETE-Recht öffnen,
+// DeleteService aufrufen und alle Handles schließen, bevor der Löschstatus
+// geprüft wird.
 func Uninstall(name string) error {
+	if err := stopServiceForUninstall(name); err != nil {
+		// Ein bereits zum Löschen markierter Dienst lässt sich nicht mehr
+		// öffnen oder stoppen. In diesem Fall nur das Ende der ausstehenden
+		// Löschung abwarten.
+		if !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+			return err
+		}
+	} else if err := deleteService(name); err != nil && !errors.Is(err, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+		return err
+	}
+	if err := waitServiceDeleted(name, 10*time.Second); err != nil {
+		return err
+	}
+
+	// Die Ereignisquelle wird von allen VBX-Diensten gemeinsam genutzt und
+	// deshalb erst entfernt, wenn kein VBX-Dienst mehr installiert ist.
+	if m, err := mgr.Connect(); err == nil {
+		removeEventSourceIfUnused(m)
+		_ = m.Disconnect()
+	}
+	return nil
+}
+
+// stopServiceForUninstall stoppt den Dienst und wartet auf den Zustand
+// Stopped. Die dabei verwendeten Handles werden vor dem Löschen geschlossen.
+func stopServiceForUninstall(name string) error {
 	m, err := mgr.Connect()
 	if err != nil {
 		return fmt.Errorf("Dienstmanager: %w", err)
@@ -144,29 +174,81 @@ func Uninstall(name string) error {
 	if err != nil {
 		return fmt.Errorf("Dienst '%s': %w", name, err)
 	}
+	defer s.Close()
 
 	status, err := s.Query()
 	if err != nil {
-		s.Close()
 		return err
 	}
 	if status.State != svc.Stopped {
 		_, _ = s.Control(svc.Stop)
 		if err := waitState(s, svc.Stopped, 15*time.Second); err != nil {
-			s.Close()
 			return err
 		}
 	}
-	if err := s.Delete(); err != nil {
-		s.Close()
+	return nil
+}
+
+// deleteService öffnet den Dienst nur mit DELETE-Recht, ruft DeleteService
+// auf und schließt Dienst- und Dienstmanager-Handle sofort wieder.
+func deleteService(name string) error {
+	scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+	if err != nil {
+		return fmt.Errorf("Dienstmanager: %w", err)
+	}
+	defer windows.CloseServiceHandle(scm)
+
+	ptr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return err
+	}
+	h, err := windows.OpenService(scm, ptr, windows.DELETE)
+	if err != nil {
+		return fmt.Errorf("Dienst '%s': %w", name, err)
+	}
+	if err := windows.DeleteService(h); err != nil {
+		windows.CloseServiceHandle(h)
 		return fmt.Errorf("Dienst löschen: %w", err)
 	}
-	s.Close()
-
-	// Die Ereignisquelle wird von allen VBX-Diensten gemeinsam genutzt und
-	// deshalb erst entfernt, wenn kein VBX-Dienst mehr installiert ist.
-	removeEventSourceIfUnused(m)
+	if err := windows.CloseServiceHandle(h); err != nil {
+		return fmt.Errorf("Dienst-Handle schließen: %w", err)
+	}
 	return nil
+}
+
+// waitServiceDeleted wartet, bis der Dienst nicht mehr im Dienstmanager
+// vorhanden ist. Solange der Dienst nur zum Löschen markiert ist, halten
+// andere Prozesse (z. B. eine geöffnete Dienste-Konsole) noch Handles.
+func waitServiceDeleted(name string, timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		scm, err := windows.OpenSCManager(nil, nil, windows.SC_MANAGER_CONNECT)
+		if err != nil {
+			return fmt.Errorf("Dienstmanager: %w", err)
+		}
+		ptr, err := windows.UTF16PtrFromString(name)
+		if err != nil {
+			windows.CloseServiceHandle(scm)
+			return err
+		}
+		h, openErr := windows.OpenService(scm, ptr, windows.SERVICE_QUERY_STATUS)
+		if openErr == nil {
+			_ = windows.CloseServiceHandle(h)
+		}
+		_ = windows.CloseServiceHandle(scm)
+
+		if openErr == nil {
+			// Der Dienst ist noch vorhanden.
+		} else if errors.Is(openErr, windows.ERROR_SERVICE_DOES_NOT_EXIST) {
+			return nil
+		} else if !errors.Is(openErr, windows.ERROR_SERVICE_MARKED_FOR_DELETE) {
+			return fmt.Errorf("Löschstatus von '%s' prüfen: %w", name, openErr)
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("Dienst '%s' ist noch vorhanden (möglicherweise zum Löschen markiert); offene Dienste-Konsolen oder andere Programme schließen; Windows entfernt den Dienst, sobald alle Handles geschlossen sind", name)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 // removeEventSourceIfUnused entfernt die gemeinsame Ereignisquelle nur, wenn
@@ -352,50 +434,198 @@ func stateString(st svc.State) string {
 	}
 }
 
-// Run wird vom Windows-Dienstmanager gestartet ("vbxd service run <name> [konfiguration]").
+// serviceLogger ist die Protokollschnittstelle des Diensthandlers. Sie wird
+// nur intern verwendet und erlaubt automatisierte Tests ohne Datei-Log.
+type serviceLogger interface {
+	failGuardLogger
+	EventServiceStartFailed(error)
+	EventRuntimeFatalError(error)
+}
+
+// serviceRuntime ist die vom Diensthandler benötigte Runtime-Schnittstelle.
+type serviceRuntime interface {
+	Start(context.Context) error
+	Shutdown(context.Context, string) error
+	Pause() error
+	Continue() error
+}
+
+// windowsServiceDeps bündelt die Startabhängigkeiten des Windows-Dienstes.
+// Der Produktivpfad verwendet die echten Funktionen; Tests injizieren
+// kontrollierte Fehler, Panics und einen aufzeichnenden Fehlstartschutz.
+type windowsServiceDeps struct {
+	isWindowsService  func() (bool, error)
+	resolveConfigPath func(name, configPath string) (string, error)
+	startup           func(configPath string) (*vbxd.Config, *logging.Logger, error)
+	prepareAPIKey     func(cfg *vbxd.Config, log *logging.Logger) (bool, error)
+	newRuntime        func(cfg *vbxd.Config, log *logging.Logger) (serviceRuntime, error)
+	runService        func(name string, handler svc.Handler) error
+	guard             failGuardOps
+	fallbackLogger    func(name, configPath string) *logging.Logger
+}
+
+func defaultWindowsServiceDeps() windowsServiceDeps {
+	return windowsServiceDeps{
+		isWindowsService:  svc.IsWindowsService,
+		resolveConfigPath: resolveConfigPath,
+		startup:           vbxd.Startup,
+		prepareAPIKey:     vbxd.PrepareAPIKey,
+		newRuntime: func(cfg *vbxd.Config, log *logging.Logger) (serviceRuntime, error) {
+			return vbxd.NewRuntime(cfg, log)
+		},
+		runService: svc.Run,
+		guard: &failGuard{
+			store: registryFailGuardStore{},
+			scm:   windowsFailGuardSCM{},
+		},
+		fallbackLogger: emergencyLogger,
+	}
+}
+
+// emergencyLogger stellt einen Logger bereit, falls ein Panic auftritt, bevor
+// vbxd.Startup einen regulären Logger geliefert hat.
+func emergencyLogger(name, configPath string) *logging.Logger {
+	service := strings.TrimSpace(name)
+	if service == "" && strings.TrimSpace(configPath) != "" {
+		base := filepath.Base(configPath)
+		service = strings.TrimSuffix(base, filepath.Ext(base))
+	}
+	if service == "" {
+		service = "vbxd"
+	}
+	var b strings.Builder
+	for _, r := range service {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '_', r == '-':
+			b.WriteRune(r)
+		default:
+			b.WriteRune('_')
+		}
+	}
+	fileBase := strings.Trim(b.String(), "_")
+	if fileBase == "" {
+		fileBase = "vbxd"
+	}
+	log, err := logging.New(logging.Options{
+		Level:   "info",
+		File:    filepath.Join(vbxd.Home(), "logs", fileBase+".log"),
+		Service: service,
+	})
+	if err != nil {
+		return nil
+	}
+	return log
+}
+
+// Run wird vom Windows-Dienstmanager gestartet.
 func Run(name, configPath string) error {
-	isSvc, err := svc.IsWindowsService()
+	return runWindowsService(name, configPath, defaultWindowsServiceDeps())
+}
+
+func runWindowsService(name, configPath string, deps windowsServiceDeps) (retErr error) {
+	isSvc, err := deps.isWindowsService()
 	if err != nil {
 		return err
 	}
 	if !isSvc {
-		return errors.New("'service run' muss vom Windows-Dienstmanager gestartet werden; Dienstprogramme werden mit 'vbxd service install' installiert und über den Dienstmanager gestartet")
+		return errors.New("VBXD kann nur als Windows-Dienst gestartet werden; Dienstprogramme werden mit 'vbxd service install' installiert und über den Dienstmanager gestartet")
 	}
-	cfg, configPath, err := loadServiceConfig(name, configPath)
-	if err != nil {
-		return err
-	}
-	// Ein Dienst besitzt keine interaktive Konsole. Die JSON-Datei wird
-	// dabei nicht verändert.
-	cfg.Log.Console = false
-	log, err := cfg.NewLogger()
-	if err != nil {
-		return err
-	}
-	defer log.Close()
 
-	initialized, err := vbxd.PrepareAPIKey(cfg, log)
+	recorder := newStartRecorder(deps.guard, name)
+	var log *logging.Logger
+
+	// Der Panic-Schutz umfasst den gesamten Startpfad einschließlich
+	// Konfiguration, Logging, Schlüsselvorbereitung, Runtime-Erzeugung und
+	// Dienststart. Er protokolliert wie bisher als schwerwiegenden
+	// Laufzeitfehler, zählt den Fehlstart und beendet den Start kontrolliert.
+	defer func() {
+		if rec := recover(); rec != nil {
+			panicErr := fmt.Errorf("Panic: %v", rec)
+			logger := log
+			ownsLogger := false
+			if logger == nil && deps.fallbackLogger != nil {
+				logger = deps.fallbackLogger(name, configPath)
+				ownsLogger = true
+			}
+			if logger != nil {
+				logger.Criticalf("Dienst '%s': %v", name, panicErr)
+				logger.EventRuntimeFatalError(panicErr)
+			}
+			recorder.failure(logger)
+			if ownsLogger && logger != nil {
+				_ = logger.Close()
+			}
+			retErr = panicErr
+		}
+		if log != nil {
+			_ = log.Close()
+		}
+	}()
+
+	path, err := deps.resolveConfigPath(name, configPath)
+	if err != nil {
+		logger := log
+		ownsLogger := false
+		if logger == nil && deps.fallbackLogger != nil {
+			logger = deps.fallbackLogger(name, configPath)
+			ownsLogger = true
+		}
+		if logger != nil {
+			logger.Criticalf("Dienst '%s': %v", name, err)
+			logger.EventServiceStartFailed(err)
+		}
+		recorder.failure(logger)
+		if ownsLogger && logger != nil {
+			_ = logger.Close()
+		}
+		return err
+	}
+	// Die Konfiguration wird so früh wie möglich geladen und protokolliert,
+	// damit auch Fehler vor der Runtime in der Logdatei und im
+	// Ereignisprotokoll erscheinen.
+	cfg, startupLog, startupErr := deps.startup(path)
+	log = startupLog
+	if startupErr != nil {
+		recorder.failure(log)
+		return startupErr
+	}
+	configPath = path
+
+	initialized, err := deps.prepareAPIKey(cfg, log)
 	if err != nil {
 		log.Criticalf("Dienst '%s': API-Schlüssel: %v", name, err)
 		log.EventServiceStartFailed(err)
-		markStartFailure(name, log)
+		recorder.failure(log)
 		return err
 	}
 	if initialized {
 		log.Infof("API-Schlüsselinitialisierung für '%s' abgeschlossen; Programm wird nicht ausgeführt.", name)
-		markStartSuccess(name, log)
-		return svc.Run(name, &setupHandler{})
+		if err := deps.runService(name, &setupHandler{}); err != nil {
+			log.Criticalf("Dienst '%s': Dienststart fehlgeschlagen: %v", name, err)
+			log.EventServiceStartFailed(err)
+			recorder.failure(log)
+			return err
+		}
+		recorder.success(log)
+		return nil
 	}
 
-	rt, err := vbxd.NewRuntime(cfg, log)
+	rt, err := deps.newRuntime(cfg, log)
 	if err != nil {
 		log.Criticalf("Dienst '%s': %v", name, err)
 		log.EventServiceStartFailed(err)
-		markStartFailure(name, log)
+		recorder.failure(log)
 		return err
 	}
 	log.Infof("Dienst '%s' wird über den Dienstmanager gestartet (%s)", name, configPath)
-	return svc.Run(name, &handler{rt: rt, cfg: cfg, log: log})
+	h := &handler{rt: rt, cfg: cfg, log: log, recorder: recorder}
+	if err := deps.runService(name, h); err != nil {
+		log.Criticalf("Dienst '%s': Dienststart fehlgeschlagen: %v", name, err)
+		log.EventServiceStartFailed(err)
+		recorder.failure(log)
+		return err
+	}
+	return nil
 }
 
 // setupHandler meldet dem Dienstmanager einen erfolgreich abgeschlossenen
@@ -409,20 +639,26 @@ func (*setupHandler) Execute(_ []string, _ <-chan svc.ChangeRequest, changes cha
 }
 
 type handler struct {
-	rt  *vbxd.Runtime
-	cfg *vbxd.Config
-	log *logging.Logger
+	rt       serviceRuntime
+	cfg      *vbxd.Config
+	log      serviceLogger
+	recorder *startRecorder
 }
 
 func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, changes chan<- svc.Status) (svcSpecific bool, code uint32) {
 	// Ein Panic im Dienstbetrieb wird als schwerwiegender Laufzeitfehler
 	// protokolliert und beendet den Dienst kontrolliert, statt den Prozess
-	// unkontrolliert abzubrechen.
+	// unkontrolliert abzubrechen. Ein Panic während des Starts zählt
+	// zusätzlich als Fehlstart; nach erfolgreichem Start ist der Zähler
+	// bereits zurückgesetzt und der Recorder ignoriert den Panic.
 	defer func() {
 		if rec := recover(); rec != nil {
 			err := fmt.Errorf("Panic: %v", rec)
 			h.log.Criticalf("Dienst '%s': %v", h.cfg.Name, err)
 			h.log.EventRuntimeFatalError(err)
+			if h.recorder != nil {
+				h.recorder.failure(h.log)
+			}
 			svcSpecific, code = false, 1
 		}
 	}()
@@ -433,11 +669,15 @@ func (h *handler) Execute(_ []string, r <-chan svc.ChangeRequest, changes chan<-
 	if err := h.rt.Start(context.Background()); err != nil {
 		h.log.Criticalf("Dienststart fehlgeschlagen: %v", err)
 		h.log.EventServiceStartFailed(err)
-		markStartFailure(h.cfg.Name, h.log)
+		if h.recorder != nil {
+			h.recorder.failure(h.log)
+		}
 		changes <- svc.Status{State: svc.Stopped}
 		return false, 1
 	}
-	markStartSuccess(h.cfg.Name, h.log)
+	if h.recorder != nil {
+		h.recorder.success(h.log)
+	}
 	changes <- svc.Status{State: svc.Running, Accepts: accepted}
 	current := svc.Status{State: svc.Running, Accepts: accepted}
 

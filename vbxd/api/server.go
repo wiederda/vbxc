@@ -8,6 +8,8 @@ package api
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +40,16 @@ type Config struct {
 	// dürfen. nil bedeutet: ja (Standard). Die Berechtigung stammt aus der
 	// Dienstkonfiguration und ist von der Authentifizierung unabhängig.
 	ReadAllowed *bool
+	// ServiceName ist der Name des installierten Dienstes für den internen
+	// Standard-Healthcheck.
+	ServiceName string
+	// StartedAt ist der Startzeitpunkt des Dienstes für den internen
+	// Standard-Healthcheck.
+	StartedAt time.Time
+	// HealthCheck liefert den Betriebszustand des Dienstes. nil bedeutet
+	// betriebsbereit. Bei false wird notok mit HTTP 503 und optional reason
+	// geliefert.
+	HealthCheck func() (ok bool, reason string)
 }
 
 // Logger ist die minimale Protokollschnittstelle.
@@ -45,17 +57,50 @@ type Logger interface {
 	Logf(level host.Level, format string, args ...any)
 }
 
-// HealthPath ist der eingebaute Status-Endpunkt der Runtime. Er steht
-// unabhängig von Authentifizierung, Zugriffskontrolle und Berechtigungen zur
-// Verfügung und wird von Docker-Healthchecks verwendet.
-const HealthPath = "/healthz"
+// HealthPath ist der Pfad des automatisch von VBXD registrierten
+// Standard-Healthchecks. Die Route ist eine interne Systemroute und kann
+// gezielt durch die VBB über Route ersetzt werden. Sie unterliegt denselben
+// Sicherheitsregeln wie alle anderen API-Routen.
+const HealthPath = "/health"
 
-// Route verbindet eine HTTP-Methode und einen Pfad mit einer VBX-Prozedur.
+// ExplorerPath ist der Pfad des automatisch von VBXD registrierten API
+// Explorers. Die Route kann nicht durch die VBB überschrieben werden.
+const ExplorerPath = "/"
+
+// ErrExplorerRouteReserved meldet den Versuch, die Root-Route "/" durch eine
+// VBB-Route zu belegen. Die Route ist ausschließlich dem API Explorer
+// vorbehalten.
+var ErrExplorerRouteReserved = errors.New(`Route "/" is reserved by the VBXD API Explorer.`)
+
+// RouteSource kennzeichnet die Herkunft einer Route im zentralen
+// Routenregister.
+type RouteSource string
+
+const (
+	// SourceVBXD kennzeichnet eine interne VBXD-Systemroute.
+	SourceVBXD RouteSource = "VBXD"
+	// SourceVBB kennzeichnet eine von der VBB über api.Route registrierte Route.
+	SourceVBB RouteSource = "VBB"
+)
+
+type routeKind uint8
+
+const (
+	routeVBB routeKind = iota
+	routeHealth
+	routeExplorer
+)
+
+// Route ist ein Eintrag im zentralen Routenregister. Das Register ist die
+// einzige Quelle für HTTP-Routing, Systemrouten und API Explorer.
 type Route struct {
-	Method      string
-	Path        string
-	Handler     string
-	RequireAuth bool
+	Method      string      `json:"method"`
+	Path        string      `json:"path"`
+	Handler     string      `json:"handler"`
+	Source      RouteSource `json:"source"`
+	RequireAuth bool        `json:"-"`
+	// kind unterscheidet interne Systemrouten von gewöhnlichen VBX-Handlern.
+	kind routeKind
 }
 
 // Server ist der HTTP-Server. Er kann Endpunkte auch vor dem Start aufnehmen.
@@ -69,6 +114,9 @@ type Server struct {
 	srv     *http.Server
 	ln      net.Listener
 	started bool
+
+	// now ist ein Testhaken für die Berechnung von uptime.
+	now func() time.Time
 }
 
 // New erstellt einen Server. handler wird für jede passende Anfrage mit dem
@@ -80,17 +128,59 @@ func New(cfg Config, log Logger, handler func(host.APIRequest, string) host.APIR
 	if len(cfg.AllowedMethods) == 0 {
 		cfg.AllowedMethods = []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}
 	}
-	return &Server{cfg: cfg, log: log, handler: handler}
+	if strings.TrimSpace(cfg.ServiceName) == "" {
+		cfg.ServiceName = "vbxd"
+	}
+	if cfg.StartedAt.IsZero() {
+		cfg.StartedAt = time.Now()
+	}
+	s := &Server{cfg: cfg, log: log, handler: handler, now: time.Now}
+	// Die interne Systemroute für den Healthcheck wird immer angelegt. Sie ist
+	// standardmäßig durch die globale Authentifizierung geschützt und kann nur
+	// gezielt über Route ersetzt werden.
+	s.routes = append(s.routes, Route{
+		Method:      http.MethodGet,
+		Path:        HealthPath,
+		Handler:     "Standard-Healthcheck",
+		Source:      SourceVBXD,
+		RequireAuth: true,
+		kind:        routeHealth,
+	})
+	// Der API Explorer wird zusammen mit der API aktiviert und ist eine
+	// interne Systemroute. Wie der Healthcheck unterliegt er den normalen
+	// API-Sicherheitsregeln.
+	s.routes = append(s.routes, Route{
+		Method:      http.MethodGet,
+		Path:        ExplorerPath,
+		Handler:     "API Explorer",
+		Source:      SourceVBXD,
+		RequireAuth: true,
+		kind:        routeExplorer,
+	})
+	return s
 }
 
-// Route registriert einen Endpunkt. Ein bereits vorhandener Eintrag für
-// dieselbe Methode und denselben Pfad wird ersetzt. requireAuth erzwingt
-// einen gültigen Token auch für lesende Methoden wie GET und HEAD.
+// Route registriert einen Endpunkt im zentralen Routenregister. Doppelte
+// Registrierungen werden abgelehnt; eine bereits vorhandene Route wird nicht
+// stillschweigend überschrieben. Ausnahme ist der interne Standard-Healthcheck:
+// Die Systemroute GET /health darf durch die VBB gezielt ersetzt werden.
+// requireAuth erzwingt einen gültigen Token auch für lesende Methoden wie GET
+// und HEAD.
 func (s *Server) Route(method, path, handlerName string, requireAuth bool) error {
 	method = strings.ToUpper(strings.TrimSpace(method))
 	path = strings.TrimSpace(path)
 	if method == "" || path == "" || handlerName == "" {
 		return errors.New("Methode, Pfad und Handler müssen gesetzt sein")
+	}
+	if !strings.HasPrefix(path, "/") {
+		return errors.New("Pfad muss mit '/' beginnen")
+	}
+	// Die Root-Route "/" ist ausschließlich dem API Explorer vorbehalten.
+	// Die Prüfung gilt unabhängig von der Methode und auch für gleichwertige
+	// Schreibweisen wie "//", damit die Route nicht durch eine VBB-Registrierung
+	// beansprucht werden kann.
+	if len(splitPath(path)) == 0 {
+		return ErrExplorerRouteReserved
 	}
 	if method != "*" {
 		allowed := false
@@ -104,15 +194,27 @@ func (s *Server) Route(method, path, handlerName string, requireAuth bool) error
 			return fmt.Errorf("Methode %s ist nicht erlaubt", method)
 		}
 	}
-	if !strings.HasPrefix(path, "/") {
-		return errors.New("Pfad muss mit '/' beginnen")
-	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i := range s.routes {
 		if s.routes[i].Method == method && s.routes[i].Path == path {
-			s.routes[i].Handler = handlerName
-			s.routes[i].RequireAuth = requireAuth
+			if s.routes[i].kind == routeExplorer && s.routes[i].Source == SourceVBXD {
+				return ErrExplorerRouteReserved
+			}
+			if s.routes[i].kind != routeHealth || s.routes[i].Source != SourceVBXD {
+				return fmt.Errorf("Route %s %s ist bereits registriert", method, path)
+			}
+			// Die Überschreibung des internen Healthchecks ist die einzige
+			// zulässige Ersetzung einer vorhandenen Route. Der Eintrag wird
+			// ersetzt, damit die Route im Register nur einmal vorkommt.
+			s.routes[i] = Route{
+				Method:      method,
+				Path:        path,
+				Handler:     handlerName,
+				Source:      SourceVBB,
+				RequireAuth: requireAuth,
+				kind:        routeVBB,
+			}
 			return nil
 		}
 	}
@@ -120,31 +222,59 @@ func (s *Server) Route(method, path, handlerName string, requireAuth bool) error
 		Method:      method,
 		Path:        path,
 		Handler:     handlerName,
+		Source:      SourceVBB,
 		RequireAuth: requireAuth,
+		kind:        routeVBB,
 	})
 	return nil
 }
 
+// Routes liefert eine Momentaufnahme des zentralen Routenregisters. Die
+// Einträge sind in Registrierungsreihenfolge sortiert; die zurückgegebene
+// Liste kann vom Aufrufer verändert werden, ohne das Register zu beeinflussen.
+func (s *Server) Routes() []Route {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]Route, len(s.routes))
+	copy(out, s.routes)
+	return out
+}
+
 // Start öffnet die Bind-Adresse und bedient Anfragen in einer Goroutine.
+//
+// Bei aktiviertem TLS werden Zertifikat und privater Schlüssel vor dem
+// erfolgreichen Rückkehren synchron geladen und validiert. Ein ungültiges
+// Paar führt daher zu einem Startfehler, bevor Listener oder Goroutine
+// angelegt werden; die eigentliche Serverausführung bleibt asynchron.
 func (s *Server) Start() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.started {
 		return errors.New("HTTP-Server läuft bereits")
 	}
+	var tlsConfig *tls.Config
+	if s.cfg.TLSCert != "" {
+		cert, err := tls.LoadX509KeyPair(s.cfg.TLSCert, s.cfg.TLSKey)
+		if err != nil {
+			return fmt.Errorf("TLS-Zertifikat oder Schlüssel konnte nicht geladen werden: %w", err)
+		}
+		tlsConfig = &tls.Config{Certificates: []tls.Certificate{cert}}
+	}
 	ln, err := net.Listen("tcp", s.cfg.Bind)
 	if err != nil {
 		return err
 	}
-	s.ln = ln
-	s.srv = &http.Server{
+	srv := &http.Server{
 		Handler:           http.HandlerFunc(s.serveHTTP),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 		ErrorLog:          nil,
+		TLSConfig:         tlsConfig,
 	}
+	s.ln = ln
+	s.srv = srv
 	s.started = true
 	scheme := "http"
 	if s.cfg.TLSCert != "" {
@@ -158,15 +288,17 @@ func (s *Server) Start() error {
 	}
 	go func(srv *http.Server) {
 		var err error
-		if s.cfg.TLSCert != "" {
-			err = srv.ServeTLS(ln, s.cfg.TLSCert, s.cfg.TLSKey)
+		if tlsConfig != nil {
+			// Das Zertifikat wurde bereits oben geladen und validiert;
+			// ServeTLS verwendet es aus TLSConfig und richtet HTTP/2 ein.
+			err = srv.ServeTLS(ln, "", "")
 		} else {
 			err = srv.Serve(ln)
 		}
 		if err != nil && !errors.Is(err, http.ErrServerClosed) {
 			s.log.Logf(host.LevelError, "HTTP-API beendet: %v", err)
 		}
-	}(s.srv)
+	}(srv)
 	return nil
 }
 
@@ -205,14 +337,6 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "interner Fehler", http.StatusInternalServerError)
 		}
 	}()
-	// Der Health-Endpunkt ist bewusst vor Authentifizierung und
-	// Zugriffskontrolle eingeordnet: Ein Container-Healthcheck soll die
-	// Funktionsfähigkeit des HTTP-Dienstes prüfen, ohne einen API-Schlüssel
-	// zu benötigen. Er liefert keine fachlichen Daten.
-	if r.URL.Path == HealthPath {
-		s.serveHealth(w, r)
-		return
-	}
 	if s.cfg.AccessCheck != nil {
 		ip := clientIP(r.RemoteAddr)
 		if !s.cfg.AccessCheck(ip) {
@@ -256,6 +380,14 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Leseberechtigung fehlt", http.StatusForbidden)
 		return
 	}
+	switch route.kind {
+	case routeHealth:
+		s.serveHealth(w, r)
+		return
+	case routeExplorer:
+		s.serveExplorer(w, r)
+		return
+	}
 
 	body, err := io.ReadAll(io.LimitReader(r.Body, int64(s.cfg.MaxBodyBytes)+1))
 	if err != nil {
@@ -291,22 +423,73 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	s.log.Logf(host.LevelDebug, "API %s %s -> %d (%s)", r.Method, r.URL.Path, resp.Status, route.Handler)
 }
 
-// serveHealth beantwortet den eingebauten Status-Endpunkt. Ein laufender
-// HTTP-Server ist der Nachweis, dass die API gestartet wurde und Anfragen
-// annimmt.
+// healthResponse ist das JSON-Schema des internen Standard-Healthchecks.
+// status kennt ausschließlich ok und notok.
+type healthResponse struct {
+	Status  string `json:"status"`
+	Service string `json:"service"`
+	Started string `json:"started"`
+	Uptime  string `json:"uptime"`
+	Reason  string `json:"reason,omitempty"`
+}
+
+// serveHealth beantwortet den internen Standard-Healthcheck. Die Route wurde
+// bereits durch die normalen API-Prüfungen (OnAccess, Methode, Authentifizierung,
+// Leseberechtigung) geführt.
 func (s *Server) serveHealth(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet, http.MethodHead:
-	default:
-		w.Header().Set("Allow", "GET, HEAD")
-		http.Error(w, "Methode nicht erlaubt", http.StatusMethodNotAllowed)
+	status := "ok"
+	httpStatus := http.StatusOK
+	reason := ""
+	if s.cfg.HealthCheck != nil {
+		if ok, why := s.cfg.HealthCheck(); !ok {
+			status = "notok"
+			httpStatus = http.StatusServiceUnavailable
+			reason = why
+		}
+	}
+	now := time.Now()
+	if s.now != nil {
+		now = s.now()
+	}
+	started := s.cfg.StartedAt
+	uptime := now.Sub(started)
+	if uptime < 0 {
+		uptime = 0
+	}
+	payload := healthResponse{
+		Status:  status,
+		Service: s.cfg.ServiceName,
+		Started: started.UTC().Format(time.RFC3339),
+		Uptime:  formatHealthUptime(uptime),
+		Reason:  reason,
+	}
+	body, err := json.Marshal(payload)
+	if err != nil {
+		http.Error(w, "Healthcheck konnte nicht erstellt werden", http.StatusInternalServerError)
 		return
 	}
-	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
+	w.WriteHeader(httpStatus)
 	if r.Method != http.MethodHead {
-		_, _ = io.WriteString(w, "ok\n")
+		_, _ = w.Write(body)
+	}
+}
+
+// formatHealthUptime formatiert die Laufzeit für den Healthcheck, z. B.
+// "1h 0m", "5m 3s" oder "12s".
+func formatHealthUptime(d time.Duration) string {
+	total := int64(d / time.Second)
+	hours := total / 3600
+	minutes := (total % 3600) / 60
+	seconds := total % 60
+	switch {
+	case hours > 0:
+		return fmt.Sprintf("%dh %dm", hours, minutes)
+	case minutes > 0:
+		return fmt.Sprintf("%dm %ds", minutes, seconds)
+	default:
+		return fmt.Sprintf("%ds", seconds)
 	}
 }
 

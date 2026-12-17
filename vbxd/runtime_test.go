@@ -2,7 +2,9 @@ package vbxd
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -19,14 +21,24 @@ import (
 	"vbxc/vbxd/logging"
 )
 
-// buildProgram übersetzt VBX-Quelltext in eine Maschinencode-.vbb und liefert
-// deren Pfad. Der Testlauf benötigt amd64 (der Codegenerator erzeugt amd64).
+// buildProgram übersetzt VBX-Quelltext in eine signierte Maschinencode-.vbb
+// und liefert deren Pfad. Der Testlauf benötigt amd64 (der Codegenerator
+// erzeugt amd64).
 func buildProgram(t *testing.T, src string) string {
 	return buildProgramMode(t, src, bytecode.ModeService)
 }
 
-// buildProgramMode übersetzt VBX-Quelltext mit einem festen Laufzeitmodus.
+// buildProgramMode übersetzt VBX-Quelltext mit einem festen Laufzeitmodus und
+// signiert die Datei mit dem Testherausgeber.
 func buildProgramMode(t *testing.T, src, mode string) string {
+	path := buildProgramUnsigned(t, src, mode)
+	signProgram(t, path)
+	return path
+}
+
+// buildProgramUnsigned schreibt die Maschinencode-Datei ohne Signatur. Damit
+// lassen sich die Ablehnungsfälle prüfen.
+func buildProgramUnsigned(t *testing.T, src, mode string) string {
 	t.Helper()
 	if runtime.GOARCH != "amd64" {
 		t.Skip("Maschinencode-Tests benötigen amd64")
@@ -71,9 +83,12 @@ func buildProgramMode(t *testing.T, src, mode string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
 	if _, ok, err := jit.WriteMachineFile(f, runtime.GOOS, "amd64", chunk); err != nil || !ok {
+		f.Close()
 		t.Fatalf("Maschinencode schreiben: ok=%v err=%v", ok, err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
 	}
 	return path
 }
@@ -81,9 +96,8 @@ func buildProgramMode(t *testing.T, src, mode string) string {
 func testLogger(t *testing.T) *logging.Logger {
 	t.Helper()
 	log, err := logging.New(logging.Options{
-		Level:   "debug",
-		File:    filepath.Join(t.TempDir(), "vbxd.log"),
-		Console: false,
+		Level: "debug",
+		File:  filepath.Join(t.TempDir(), "vbxd.log"),
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -116,10 +130,9 @@ End Sub
 `, out, out, out)
 
 	program := buildProgram(t, "#use timer\n"+src)
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "test"
 	cfg.Program = program
-	cfg.Log.Console = false
 	cfg.ShutdownTimeout = 3000
 
 	log := testLogger(t)
@@ -184,14 +197,13 @@ End Sub
 `, out)
 
 	program := buildProgram(t, "#use timer\n"+src)
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "shutdown-timers"
 	cfg.Program = program
-	cfg.Log.Console = false
 	cfg.ShutdownTimeout = 3000
 
 	logPath := filepath.Join(t.TempDir(), "vbxd.log")
-	log, err := logging.New(logging.Options{Level: "debug", File: logPath, Console: false})
+	log, err := logging.New(logging.Options{Level: "debug", File: logPath})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -234,10 +246,9 @@ func newTimerRuntime(t *testing.T) *Runtime {
 	if err := os.WriteFile(program, []byte("dummy"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "timer-test"
 	cfg.Program = program
-	cfg.Log.Console = false
 	log := testLogger(t)
 	t.Cleanup(func() { log.Close() })
 
@@ -450,10 +461,9 @@ End Sub
 `, out)
 
 	program := buildProgram(t, src)
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "timer-api-e2e"
 	cfg.Program = program
-	cfg.Log.Console = false
 	cfg.ShutdownTimeout = 3000
 
 	log := testLogger(t)
@@ -562,7 +572,7 @@ Sub OnStop()
 End Sub
 `
 	program := buildProgram(t, src)
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "api-test"
 	cfg.Program = program
 	cfg.ShutdownTimeout = 3000
@@ -649,8 +659,265 @@ End Sub
 	if code, _ := do("OPTIONS", "/api/status", "", ""); code != http.StatusNoContent {
 		t.Fatalf("OPTIONS: %d", code)
 	}
+	// Der automatische API Explorer unterliegt derselben Authentifizierung und
+	// zeigt interne sowie VBB-Routen aus dem zentralen Register.
+	if code, _ := do("GET", "/", "", ""); code != http.StatusUnauthorized {
+		t.Fatalf("API Explorer ohne Token: %d", code)
+	}
+	code, explorer := do("GET", "/", "", "geheim")
+	if code != http.StatusOK || !strings.Contains(explorer, "VBXD API Explorer") {
+		t.Fatalf("API Explorer: %d", code)
+	}
+	for _, want := range []string{"/api/status", "Status", "/api/item/{id}", "Item", "/health", "VBXD", "VBB", "method-get", "method-post"} {
+		if !strings.Contains(explorer, want) {
+			t.Errorf("API Explorer enthält %q nicht", want)
+		}
+	}
 	if code, _ := do("DELETE", "/api/status", "", "geheim"); code != http.StatusMethodNotAllowed {
 		t.Fatalf("nicht erlaubte Methode: %d", code)
+	}
+}
+
+func TestRuntimeAPIRejectsReservedExplorerRoute(t *testing.T) {
+	program := buildProgram(t, `
+#use api
+
+Sub OnStart()
+    api.Route("GET", "/", "Root")
+    api.Start()
+End Sub
+
+Function Root(req)
+    Root = api.Response(200, "root")
+End Function
+
+Sub OnStop()
+    api.Stop()
+End Sub
+`)
+	cfg := testConfig()
+	cfg.Name = "root-reserved"
+	cfg.Program = program
+	cfg.ShutdownTimeout = 3000
+	cfg.API.Enabled = true
+	cfg.API.Bind = "127.0.0.1:0"
+	log := testLogger(t)
+	defer log.Close()
+	rt, err := NewRuntime(&cfg, log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = rt.Start(context.Background())
+	if err == nil {
+		t.Fatal("Start mit VBB-Route auf / wurde akzeptiert")
+	}
+	if !strings.Contains(err.Error(), `Route "/" is reserved by the VBXD API Explorer`) {
+		t.Fatalf("Startfehler nennt den Konflikt nicht: %v", err)
+	}
+}
+
+func TestRuntimeInternalHealthcheckDefaultAndOverride(t *testing.T) {
+	startService := func(t *testing.T, src, name string) (string, func()) {
+		t.Helper()
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addr := ln.Addr().String()
+		ln.Close()
+
+		program := buildProgram(t, src)
+		cfg := testConfig()
+		cfg.Name = name
+		cfg.Program = program
+		cfg.ShutdownTimeout = 3000
+		cfg.API.Enabled = true
+		cfg.API.Bind = addr
+		cfg.API.APIKey = "geheim"
+		cfg.API.AllowedMethods = []string{"GET", "HEAD", "OPTIONS"}
+		log := testLogger(t)
+		rt, err := NewRuntime(&cfg, log)
+		if err != nil {
+			log.Close()
+			t.Fatal(err)
+		}
+		if err := rt.Start(context.Background()); err != nil {
+			log.Close()
+			t.Fatalf("Start: %v", err)
+		}
+		return "http://" + addr, func() {
+			defer log.Close()
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			if err := rt.Shutdown(ctx, ReasonStop); err != nil {
+				t.Fatalf("Shutdown: %v", err)
+			}
+		}
+	}
+
+	client := &http.Client{Timeout: 3 * time.Second}
+	do := func(method, url, token string) (int, string) {
+		t.Helper()
+		req, err := http.NewRequest(method, url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if token != "" {
+			req.Header.Set("X-API-Key", token)
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, string(body)
+	}
+
+	// Ohne eigene /health-Registrierung bleibt der interne Standard aktiv.
+	base, stop := startService(t, `
+#use api
+
+Sub OnStart()
+    api.Route("GET", "/api/status", "Status")
+    api.Start()
+End Sub
+
+Function Status(req)
+    Status = api.Response(200, "ok")
+End Function
+
+Sub OnStop()
+    api.Stop()
+End Sub
+`, "health-standard")
+	if code, _ := do("GET", base+"/health", ""); code != http.StatusUnauthorized {
+		stop()
+		t.Fatalf("GET /health ohne Token: %d", code)
+	}
+	code, body := do("GET", base+"/health", "geheim")
+	if code != http.StatusOK {
+		stop()
+		t.Fatalf("GET /health: %d %s", code, body)
+	}
+	var health map[string]any
+	if err := json.Unmarshal([]byte(body), &health); err != nil {
+		stop()
+		t.Fatalf("Health-Antwort kein JSON: %v (%q)", err, body)
+	}
+	if health["status"] != "ok" || health["service"] != "health-standard" {
+		stop()
+		t.Fatalf("Health-Antwort = %v", health)
+	}
+	started, ok := health["started"].(string)
+	if !ok {
+		stop()
+		t.Fatalf("started fehlt: %v", health)
+	}
+	if _, err := time.Parse(time.RFC3339, started); err != nil {
+		stop()
+		t.Fatalf("started nicht RFC3339: %q", started)
+	}
+	if uptime, ok := health["uptime"].(string); !ok || uptime == "" {
+		stop()
+		t.Fatalf("uptime fehlt: %v", health)
+	}
+	stop()
+
+	// Eine eigene Route auf /health ersetzt die interne Implementierung.
+	base, stop = startService(t, `
+#use api
+
+Sub OnStart()
+    api.Route("GET", "/health", "GetHealth")
+    api.Start()
+End Sub
+
+Function GetHealth(req)
+    GetHealth = api.Response(200, "eigener-health")
+End Function
+
+Sub OnStop()
+    api.Stop()
+End Sub
+`, "health-override")
+	code, body = do("GET", base+"/health", "geheim")
+	if code != http.StatusOK || body != "eigener-health" {
+		stop()
+		t.Fatalf("überschriebener Healthcheck: %d %q", code, body)
+	}
+	code, explorerHTML := do("GET", base+"/", "geheim")
+	if code != http.StatusOK {
+		stop()
+		t.Fatalf("API Explorer nach Health-Überschreibung: %d", code)
+	}
+	if !strings.Contains(explorerHTML, "GetHealth") || strings.Contains(explorerHTML, "Standard-Healthcheck") {
+		stop()
+		t.Fatalf("Health-Überschreibung im API Explorer nicht korrekt")
+	}
+	if got := strings.Count(explorerHTML, `"path":"/health"`); got != 1 {
+		stop()
+		t.Fatalf("Healthroute erscheint %d-mal im API Explorer", got)
+	}
+	stop()
+}
+
+func TestRuntimeAPIDisabledNoServer(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := ln.Addr().String()
+	ln.Close()
+
+	program := buildProgram(t, `
+Sub OnStart()
+    Dim n = 0
+End Sub
+
+Sub OnStop()
+End Sub
+`)
+	cfg := testConfig()
+	cfg.Name = "api-off"
+	cfg.Program = program
+	cfg.ShutdownTimeout = 3000
+	cfg.API.Enabled = false
+	cfg.API.Bind = addr
+	log := testLogger(t)
+	rt, err := NewRuntime(&cfg, log)
+	if err != nil {
+		log.Close()
+		t.Fatal(err)
+	}
+	if err := rt.Start(context.Background()); err != nil {
+		log.Close()
+		t.Fatalf("Start: %v", err)
+	}
+	defer func() {
+		defer log.Close()
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		if err := rt.Shutdown(ctx, ReasonStop); err != nil {
+			t.Fatalf("Shutdown: %v", err)
+		}
+	}()
+
+	// Bei deaktivierter API darf kein Port geöffnet sein.
+	conn, err := net.DialTimeout("tcp", addr, 300*time.Millisecond)
+	if err == nil {
+		conn.Close()
+		t.Fatalf("deaktivierte API öffnet Port %s", addr)
+	}
+	// Auch die direkte Registrierung wird abgelehnt.
+	if err := rt.APIRoute("GET", "/x", "Status", false); err == nil {
+		t.Fatal("APIRoute bei deaktivierter API wurde akzeptiert")
+	}
+	if err := rt.APIStart(); err == nil {
+		t.Fatal("APIStart bei deaktivierter API wurde akzeptiert")
 	}
 }
 
@@ -686,7 +953,7 @@ End Sub
 `, out)
 
 	program := buildProgram(t, src)
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "access-allow"
 	cfg.Program = program
 	cfg.ShutdownTimeout = 3000
@@ -759,7 +1026,7 @@ End Sub
 `, marker)
 
 	program := buildProgram(t, src)
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "access-deny"
 	cfg.Program = program
 	cfg.ShutdownTimeout = 3000
@@ -809,11 +1076,10 @@ Sub OnStop()
 End Sub
 `
 	program := buildProgram(t, src)
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "timeout-test"
 	cfg.Program = program
 	cfg.ShutdownTimeout = 200
-	cfg.Log.Console = false
 	log := testLogger(t)
 	defer log.Close()
 	rt, err := NewRuntime(&cfg, log)
@@ -849,11 +1115,10 @@ Sub OnStop()
 End Sub
 `
 	program := buildProgram(t, src)
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "start-fail"
 	cfg.Program = program
 	cfg.ShutdownTimeout = 1000
-	cfg.Log.Console = false
 
 	log := testLogger(t)
 	defer log.Close()
@@ -879,10 +1144,9 @@ Sub OnStop()
     Dim n = 0
 End Sub
 `, bytecode.ModeInteractive)
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = "interactive-test"
 	cfg.Program = program
-	cfg.Log.Console = false
 
 	log := testLogger(t)
 	defer log.Close()
@@ -912,10 +1176,9 @@ End Sub
 	for name, src := range cases {
 		t.Run(name, func(t *testing.T) {
 			program := buildProgram(t, src)
-			cfg := DefaultConfig()
+			cfg := testConfig()
 			cfg.Name = "lifecycle-test"
 			cfg.Program = program
-			cfg.Log.Console = false
 
 			log := testLogger(t)
 			defer log.Close()

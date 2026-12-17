@@ -9,16 +9,8 @@ func TestUnknownAction(t *testing.T) {
 	}
 }
 
-func TestRunRequiresTarget(t *testing.T) {
-	t.Setenv("VBXD_CONFIG", "")
-	err := Run([]string{"run"}, func() { t.Fatal("usage darf nicht aufgerufen werden") })
-	if err == nil {
-		t.Fatal("service run ohne Ziel wurde akzeptiert")
-	}
-}
-
 func TestRemovedControlActions(t *testing.T) {
-	for _, action := range []string{"start", "stop", "status", "pause", "continue", "failguard"} {
+	for _, action := range []string{"start", "stop", "status", "pause", "continue", "failguard", "run"} {
 		if err := Run([]string{action}, func() {}); err == nil {
 			t.Errorf("%s: Fehler erwartet", action)
 		}

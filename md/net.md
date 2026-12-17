@@ -305,6 +305,9 @@ End If
 - **Konkret:**
   Ersetzt HTML-Sonderzeichen und deutsche Umlaute durch HTML-Entities.
   Beispiele: `<` → `&lt;`, `ä` → `&auml;`, `ß` → `&szlig;`.
+  Hinweis: In der Registry ist die Funktion dem Modul `encode` zugeordnet und
+  damit nicht über `#use net` erreichbar. In VBXW steht `web.Html` zur
+  Verfügung.
 - **Parameter:**
   - `text`: Zu kodierender String.
 - **Rückgabe:**

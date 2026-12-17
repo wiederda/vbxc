@@ -46,17 +46,53 @@ func TestCheckServicePermission(t *testing.T) {
 
 // TestServiceStartUsesPermission stellt sicher, dass das echte Builtin die
 // Prüfung vor dem Dienstmanager aufruft. Der gesperrte Aufruf darf den
-// Dienstmanager nicht erreichen.
+// Dienstmanager nicht erreichen. Das gilt für alle drei Steuerungsaktionen.
 func TestServiceStartUsesPermission(t *testing.T) {
 	host.Set(permissionTestHost{err: errors.New("Dienststeuerung gesperrt")})
 	t.Cleanup(func() { host.Set(nil) })
 
-	info, ok := Lookup("service.Start")
-	if !ok {
-		t.Fatal("service.Start ist nicht registriert")
+	for _, name := range []string{"service.Start", "service.Stop", "service.Restart"} {
+		info, ok := Lookup(name)
+		if !ok {
+			t.Fatalf("%s ist nicht registriert", name)
+		}
+		res := info.Fn([]valpkg.Value{valpkg.StrVal("Spooler")})
+		if res.Kind != valpkg.KindStr || !strings.Contains(res.Str, "gesperrt") {
+			t.Fatalf("gesperrter Aufruf von %s wurde nicht abgefangen: %+v", name, res)
+		}
 	}
-	res := info.Fn([]valpkg.Value{valpkg.StrVal("Spooler")})
-	if res.Kind != valpkg.KindStr || !strings.Contains(res.Str, "gesperrt") {
-		t.Fatalf("gesperrter Aufruf wurde nicht abgefangen: %+v", res)
+}
+
+// recordingHost merkt sich protokollierte Ausführungsfehler.
+type recordingHost struct {
+	host.Host
+	action, name string
+	err          error
+}
+
+func (h *recordingHost) LogServiceControlError(action, name string, err error) {
+	h.action, h.name, h.err = action, name, err
+}
+
+// TestReportServiceError prüft, dass Ausführungsfehler freigegebener
+// Dienstaktionen an den VBXD-Host gemeldet werden.
+func TestReportServiceError(t *testing.T) {
+	host.Set(nil)
+	t.Cleanup(func() { host.Set(nil) })
+
+	// Ohne Host bleibt der Aufruf wirkungslos.
+	reportServiceError("start", "Spooler", errors.New("x"))
+
+	rec := &recordingHost{}
+	host.Set(rec)
+	reportServiceError("stop", "Spooler", errors.New("Zugriff verweigert"))
+	if rec.action != "stop" || rec.name != "Spooler" || rec.err == nil {
+		t.Fatalf("Fehler wurde nicht gemeldet: %+v", rec)
+	}
+
+	rec.action = ""
+	reportServiceError("start", "Spooler", nil)
+	if rec.action != "" {
+		t.Fatal("nil-Fehler wurde gemeldet")
 	}
 }

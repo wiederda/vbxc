@@ -22,3 +22,16 @@ func checkServicePermission(action, name string) (valpkg.Value, bool) {
 	}
 	return valpkg.Value{}, true
 }
+
+// reportServiceError protokolliert einen Fehler bei der Ausführung einer
+// freigegebenen Dienstaktion im VBXD-Protokoll. Ohne Host (etwa unter VBXR)
+// hat der Aufruf keine Wirkung; der Builtin liefert den Fehler weiterhin an
+// das Programm zurück.
+func reportServiceError(action, name string, err error) {
+	if err == nil {
+		return
+	}
+	if h := host.Get(); h != nil {
+		h.LogServiceControlError(action, name, err)
+	}
+}

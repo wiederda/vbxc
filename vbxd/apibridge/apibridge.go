@@ -2,9 +2,8 @@
 // implementierung aus vbxd/api.
 //
 // Der Kern vbxc/vbxd kennt nur die Schnittstelle vbxd.APIServer und die
-// hostneutrale Konfiguration vbxd.APIServerConfig. Varianten mit HTTP-API
-// (vbxd und vbxd-api) installieren diese Brücke beim Prozessstart; die reine
-// Dienstvariante vbxd-service importiert das Paket nicht.
+// hostneutrale Konfiguration vbxd.APIServerConfig. VBXD installiert diese
+// Brücke beim Prozessstart.
 package apibridge
 
 import (
@@ -26,6 +25,9 @@ func New(cfg vbxd.APIServerConfig, log *logging.Logger) vbxd.APIServer {
 		MaxBodyBytes:   cfg.MaxBodyBytes,
 		AccessCheck:    cfg.AccessCheck,
 		ReadAllowed:    &readAllowed,
+		ServiceName:    cfg.ServiceName,
+		StartedAt:      cfg.StartedAt,
+		HealthCheck:    cfg.HealthCheck,
 	}, log, cfg.Handler)
 }
 

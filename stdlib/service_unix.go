@@ -95,6 +95,7 @@ func initServiceFunctions() {
 		cmd := exec.Command("sudo", "systemctl", "restart", name)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
+			reportServiceError("restart", name, fmt.Errorf("%s", strings.TrimSpace(string(out))))
 			return valpkg.Value{Str: fmt.Sprintf("error: %s", string(out)), Kind: valpkg.KindStr}
 		}
 		return valpkg.Value{Str: "OK", Kind: valpkg.KindStr}
@@ -148,6 +149,7 @@ func initServiceFunctions() {
 		cmd := exec.Command("sudo", "systemctl", "start", name)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
+			reportServiceError("start", name, fmt.Errorf("%s", strings.TrimSpace(string(out))))
 			return valpkg.Value{Str: fmt.Sprintf("error: %s", string(out)), Kind: valpkg.KindStr}
 		}
 		return valpkg.Value{Str: "OK", Kind: valpkg.KindStr}
@@ -169,6 +171,7 @@ func initServiceFunctions() {
 		cmd := exec.Command("sudo", "systemctl", "stop", name)
 		out, err := cmd.CombinedOutput()
 		if err != nil {
+			reportServiceError("stop", name, fmt.Errorf("%s", strings.TrimSpace(string(out))))
 			return valpkg.Value{Str: fmt.Sprintf("error: %s", string(out)), Kind: valpkg.KindStr}
 		}
 		return valpkg.Value{Str: "OK", Kind: valpkg.KindStr}

@@ -49,7 +49,44 @@ func initTimerFunctions() {
 		return valpkg.BoolVal(true)
 	})
 
-	Register(ns+".Stop", "timer", "name", "Stoppt einen Timer. Definition und Intervall bleiben für Restart erhalten.", func(args []valpkg.Value) valpkg.Value {
+	Register(ns+".StartDaily", "timer", "name, time", "Startet einen Timer, der täglich zur lokalen Uhrzeit (\"HH:MM\") ausgelöst wird. Nach jedem Ablauf wird OnTimer_<name> aufgerufen (sonst OnTimer(name)).", func(args []valpkg.Value) valpkg.Value {
+		if len(args) < 2 {
+			return valpkg.ErrorVal("timer.StartDaily: Name und Uhrzeit (\"HH:MM\") benötigt")
+		}
+		name := valpkg.ToString(args[0])
+		if name == "" {
+			return valpkg.ErrorVal("timer.StartDaily: Name darf nicht leer sein")
+		}
+		hour, minute, err := host.ParseDailyTime(valpkg.ToString(args[1]))
+		if err != nil {
+			return valpkg.ErrorVal("timer.StartDaily: " + err.Error())
+		}
+		h, errVal := timerHost()
+		if h == nil {
+			return errVal
+		}
+		if err := h.TimerStartDaily(name, hour, minute); err != nil {
+			return valpkg.ErrorVal("timer.StartDaily: " + err.Error())
+		}
+		return valpkg.BoolVal(true)
+	})
+
+	Register(ns+".Daily", "timer", "name", "Liefert die Uhrzeit eines täglichen Timers als \"HH:MM\".", func(args []valpkg.Value) valpkg.Value {
+		if len(args) < 1 {
+			return valpkg.ErrorVal("timer.Daily: Name benötigt")
+		}
+		h, errVal := timerHost()
+		if h == nil {
+			return errVal
+		}
+		hour, minute, err := h.TimerDaily(valpkg.ToString(args[0]))
+		if err != nil {
+			return valpkg.ErrorVal("timer.Daily: " + err.Error())
+		}
+		return valpkg.StrVal(host.FormatDailyTime(hour, minute))
+	})
+
+	Register(ns+".Stop", "timer", "name", "Stoppt einen Timer. Definition und Zeitplan bleiben für Restart erhalten.", func(args []valpkg.Value) valpkg.Value {
 		if len(args) < 1 {
 			return valpkg.ErrorVal("timer.Stop: Name benötigt")
 		}
@@ -74,7 +111,7 @@ func initTimerFunctions() {
 		return valpkg.BoolVal(true)
 	})
 
-	Register(ns+".Restart", "timer", "name", "Startet einen Timer mit seinem zuletzt gespeicherten Intervall neu.", func(args []valpkg.Value) valpkg.Value {
+	Register(ns+".Restart", "timer", "name", "Startet einen Timer mit seinem zuletzt gespeicherten Zeitplan neu (Intervall oder tägliche Uhrzeit).", func(args []valpkg.Value) valpkg.Value {
 		if len(args) < 1 {
 			return valpkg.ErrorVal("timer.Restart: Name benötigt")
 		}

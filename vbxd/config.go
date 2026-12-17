@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"vbxc/vbbsign"
 	"vbxc/vbxd/logging"
 )
 
@@ -25,6 +26,13 @@ type Config struct {
 	API             APIConfig     `json:"api"`
 	Service         ServiceConfig `json:"service,omitempty"`
 	Timers          TimerConfig   `json:"timers"`
+	Signing         SigningConfig `json:"signing"`
+
+	// SystemServices steuert, welche externen Betriebssystemdienste eine VBB
+	// starten, stoppen oder neu starten darf. Fehlt der Block, ist die
+	// Dienststeuerung vollständig gesperrt. Die Freigaben stammen
+	// ausschließlich aus dieser Datei; die VBB kann sie nicht erweitern.
+	SystemServices *SystemServicesConfig `json:"system_services,omitempty"`
 
 	// BaseDir ist das Verzeichnis der geladenen JSON-Datei. Es dient zum
 	// Auflösen relativer Pfade, insbesondere der Übergabedatei für die
@@ -36,15 +44,14 @@ type Config struct {
 	resolvedAPIKey string
 }
 
-// LogConfig konfiguriert die Protokollierung.
+// LogConfig konfiguriert die Protokollierung. Reguläre Meldungen gehen
+// ausschließlich in die Logdatei; Konsole und Windows-Ereignisprotokoll sind
+// nicht konfigurierbar. Rotation ist optional und nutzt entweder die
+// Größenrotation (type "size") oder die Tagesrotation (type "daily").
 type LogConfig struct {
-	Level       string `json:"level"`
-	File        string `json:"file,omitempty"`
-	Console     bool   `json:"console"`
-	EventLog    bool   `json:"eventlog"`
-	MaxSizeMB   int    `json:"max_size_mb,omitempty"`   // ältere Angabe in MiB
-	MaxFileSize int64  `json:"max_file_size,omitempty"` // Rotationsgröße in Bytes
-	MaxFiles    int    `json:"max_files,omitempty"`
+	Level    string           `json:"level"`
+	File     string           `json:"file,omitempty"`
+	Rotation logging.Rotation `json:"rotation,omitempty"`
 }
 
 // APIConfig konfiguriert den HTTP-Server.
@@ -72,14 +79,43 @@ type APIPermissions struct {
 	Services ServiceControlPermissions `json:"services"`
 }
 
-// ServiceControlPermissions schaltet die Dienststeuerung frei und begrenzt sie
-// auf ausdrücklich genannte Dienstnamen. Ist Enabled false, sind alle
-// Steuerungsaktionen gesperrt. Leere Listen erlauben nichts.
+// ServiceControlPermissions ist die frühere Konfiguration der Dienststeuerung
+// (api.permissions.services). Sie wird nur noch eingelesen, um eine
+// bestehende Freigabe nicht stillschweigend zu ignorieren: Enthält sie
+// Einträge, verweigert VBXD den Start mit einem Hinweis auf
+// system_services.allowed. Die Nullwerte (enabled false, leere Listen) sind
+// zulässig und bedeuten "keine Dienststeuerung".
 type ServiceControlPermissions struct {
 	Enabled bool     `json:"enabled"`
 	Start   []string `json:"start,omitempty"`
 	Stop    []string `json:"stop,omitempty"`
 	Restart []string `json:"restart,omitempty"`
+}
+
+// SystemServicesConfig ist die verbindliche Freigabeliste für externe
+// Betriebssystemdienste. Der Schlüssel von Allowed ist der Dienstname des
+// Betriebssystems (Windows-Dienstname bzw. systemd-Unit), der Wert nennt die
+// erlaubten Aktionen start, stop und restart. Eine fehlende Liste
+// (allowed fehlt) ist ein Konfigurationsfehler; eine leere Liste erlaubt
+// nichts. restart muss ausdrücklich genannt werden.
+type SystemServicesConfig struct {
+	Allowed map[string][]string `json:"allowed"`
+}
+
+// AllowedActions liefert die freigegebenen Aktionen eines Dienstes. Die Suche
+// ignoriert Groß-/Kleinschreibung und umgebende Leerzeichen des Dienstnamens.
+// Ein nicht aufgeführter Dienst liefert false.
+func (s *SystemServicesConfig) AllowedActions(name string) ([]string, bool) {
+	if s == nil || s.Allowed == nil {
+		return nil, false
+	}
+	name = strings.TrimSpace(name)
+	for entry, actions := range s.Allowed {
+		if strings.EqualFold(strings.TrimSpace(entry), name) {
+			return actions, true
+		}
+	}
+	return nil, false
 }
 
 // AuthConfig konfiguriert die API-Authentifizierung.
@@ -110,6 +146,57 @@ type TimerConfig struct {
 	MaxConcurrent int `json:"max_concurrent,omitempty"`
 }
 
+// SigningConfig benennt die Herausgeber, deren Signatur VBXD akzeptiert.
+//
+// Die Einträge verweisen auf vorhandene öffentliche Schlüssel im Format von
+// id_sig.pub (Datei oder Ordner mit id_sig.pub). Fehlt das Feld ganz, sucht
+// VBXD den Schlüssel ausschließlich in VBX_SIGN_DIR oder im Verzeichnis der
+// VBXD-EXE (vbbsign.LocatePublicKey). Es gibt bewusst keinen Schalter zum
+// Abschalten der Prüfung: Eine ausdrücklich leere Liste ist ein Fehler und
+// ohne gültigen Herausgeberschlüssel startet VBXD nicht.
+type SigningConfig struct {
+	TrustedKeys []string `json:"trusted_keys"`
+}
+
+// TrustedKeySource beschreibt die Vertrauensanker samt Herkunft. Origin und Dir
+// dienen ausschließlich der Fehlermeldung, damit ein fehlender Schlüssel mit
+// Quelle und Verzeichnis nachvollziehbar ist.
+type TrustedKeySource struct {
+	Entries []string
+	Origin  string
+	Dir     string
+}
+
+// TrustedKeySource liefert die Vertrauensanker und ihre Herkunft. Ohne
+// signing.trusted_keys (Feld fehlt) gelten ausschließlich VBX_SIGN_DIR oder das
+// Verzeichnis der VBXD-EXE. Eine ausdrücklich leere Liste bleibt ein Fehler,
+// damit sich die Prüfung nicht über die Konfiguration abschalten lässt.
+func (c *Config) TrustedKeySource() (TrustedKeySource, error) {
+	if c == nil {
+		return TrustedKeySource{}, errors.New("Konfiguration fehlt")
+	}
+	if c.Signing.TrustedKeys == nil {
+		loc, err := vbbsign.LocatePublicKey()
+		if err != nil {
+			return TrustedKeySource{}, err
+		}
+		return TrustedKeySource{Entries: []string{loc.Dir}, Origin: loc.Source, Dir: loc.Dir}, nil
+	}
+	if len(c.Signing.TrustedKeys) == 0 {
+		return TrustedKeySource{}, errors.New("signing.trusted_keys ist leer: VBXD führt nur signierte Programme vertrauenswürdiger Herausgeber aus")
+	}
+	return TrustedKeySource{Entries: c.Signing.TrustedKeys, Origin: "signing.trusted_keys"}, nil
+}
+
+// TrustedKeyEntries liefert nur die Pfade der Vertrauensanker.
+func (c *Config) TrustedKeyEntries() ([]string, error) {
+	src, err := c.TrustedKeySource()
+	if err != nil {
+		return nil, err
+	}
+	return src.Entries, nil
+}
+
 // DefaultConfig liefert die Standardwerte. Die Bind-Adresse ist absichtlich
 // auf localhost beschränkt, damit ein API-Server nicht ungeschützt im Netz
 // erreichbar ist.
@@ -118,15 +205,11 @@ func DefaultConfig() Config {
 		ShutdownTimeout: 30000,
 		Service:         ServiceConfig{StartType: "automatic", Account: "LocalSystem"},
 		Log: LogConfig{
-			Level:       "info",
-			Console:     true,
-			MaxSizeMB:   10,
-			MaxFileSize: 10 << 20,
-			MaxFiles:    5,
+			Level: "info",
 		},
 		API: APIConfig{
 			Enabled:        false,
-			Bind:           "127.0.0.1:8080",
+			Bind:           "127.0.0.1:49180",
 			AllowedMethods: []string{"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"},
 			MaxBodyBytes:   1 << 20,
 			// Lesen bleibt standardmäßig erlaubt; die Dienststeuerung ist
@@ -137,9 +220,11 @@ func DefaultConfig() Config {
 	}
 }
 
-// LoadConfig liest eine Konfigurationsdatei und ergänzt fehlende Werte mit
-// den Standardwerten.
-func LoadConfig(path string) (*Config, error) {
+// decodeConfig liest und normalisiert eine Konfigurationsdatei, ohne die
+// inhaltlichen Regeln zu prüfen. Der Dienststart nutzt diesen Schritt, um
+// Logging und Logpfade früh zu ermitteln; die vollständige Prüfung erfolgt
+// anschließend über Validate.
+func decodeConfig(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
@@ -155,10 +240,20 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	cfg.BaseDir = baseDir
 	cfg.resolvePaths(baseDir)
+	return &cfg, nil
+}
+
+// LoadConfig liest eine Konfigurationsdatei und ergänzt fehlende Werte mit
+// den Standardwerten.
+func LoadConfig(path string) (*Config, error) {
+	cfg, err := decodeConfig(path)
+	if err != nil {
+		return nil, err
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("Konfiguration %s: %w", path, err)
 	}
-	return &cfg, nil
+	return cfg, nil
 }
 
 // Save schreibt die Konfiguration im JSON-Format.
@@ -185,19 +280,6 @@ func (c *Config) applyDefaults() {
 	}
 	if strings.TrimSpace(c.Log.Level) == "" {
 		c.Log.Level = def.Log.Level
-	}
-	if c.Log.MaxFileSize <= 0 {
-		if c.Log.MaxSizeMB > 0 {
-			c.Log.MaxFileSize = int64(c.Log.MaxSizeMB) << 20
-		} else {
-			c.Log.MaxFileSize = def.Log.MaxFileSize
-		}
-	}
-	if c.Log.MaxSizeMB <= 0 {
-		c.Log.MaxSizeMB = int(c.Log.MaxFileSize >> 20)
-	}
-	if c.Log.MaxFiles <= 0 {
-		c.Log.MaxFiles = def.Log.MaxFiles
 	}
 	if strings.TrimSpace(c.API.Bind) == "" {
 		c.API.Bind = def.API.Bind
@@ -244,6 +326,9 @@ func (c *Config) resolvePaths(baseDir string) {
 		c.API.Authentication.Key = resolve(c.API.Authentication.Key)
 	}
 	c.API.Authentication.HandoverFile = resolve(c.API.Authentication.HandoverFile)
+	for i, entry := range c.Signing.TrustedKeys {
+		c.Signing.TrustedKeys[i] = resolve(entry)
+	}
 }
 
 // HandoverPath liefert die Übergabedatei für die einmalige
@@ -289,6 +374,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("unbekannter Log-Level %q", c.Log.Level)
 		}
 	}
+	if err := c.Log.Rotation.Validate(); err != nil {
+		return fmt.Errorf("log.rotation: %w", err)
+	}
 	if strings.TrimSpace(c.API.Bind) != "" {
 		if _, _, err := net.SplitHostPort(c.API.Bind); err != nil {
 			return fmt.Errorf("api.bind %q ist keine gültige Adresse host:port: %w", c.API.Bind, err)
@@ -301,20 +389,33 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("api.allowed_methods: unbekannte Methode %q", m)
 		}
 	}
-	for _, group := range []struct {
-		name string
-		list []string
-	}{
-		{"start", c.API.Permissions.Services.Start},
-		{"stop", c.API.Permissions.Services.Stop},
-		{"restart", c.API.Permissions.Services.Restart},
-	} {
-		for _, svc := range group.list {
-			if strings.TrimSpace(svc) == "" {
-				return fmt.Errorf("api.permissions.services.%s: leerer Dienstname", group.name)
+	if legacy := c.API.Permissions.Services; legacy.Enabled || len(legacy.Start)+len(legacy.Stop)+len(legacy.Restart) > 0 {
+		return errors.New("api.permissions.services wird nicht mehr unterstützt: Dienststeuerung ausschließlich über system_services.allowed freigeben")
+	}
+	if c.SystemServices != nil {
+		if c.SystemServices.Allowed == nil {
+			return errors.New("system_services.allowed fehlt: Ohne ausdrückliche Freigabeliste ist keine Dienststeuerung möglich")
+		}
+		seen := make(map[string]string, len(c.SystemServices.Allowed))
+		for service, actions := range c.SystemServices.Allowed {
+			name := strings.TrimSpace(service)
+			if name == "" {
+				return errors.New("system_services.allowed: leerer Dienstname")
 			}
-			if strings.ContainsAny(svc, "\r\n") {
-				return fmt.Errorf("api.permissions.services.%s: Dienstname darf keine Zeilenumbrüche enthalten", group.name)
+			if strings.ContainsAny(name, "\r\n") {
+				return fmt.Errorf("system_services.allowed: Dienstname %q darf keine Zeilenumbrüche enthalten", name)
+			}
+			key := strings.ToLower(name)
+			if first, ok := seen[key]; ok {
+				return fmt.Errorf("system_services.allowed: Dienst %q ist mehrfach aufgeführt (auch als %q); Groß-/Kleinschreibung wird nicht unterschieden", name, first)
+			}
+			seen[key] = name
+			for _, action := range actions {
+				switch strings.ToLower(strings.TrimSpace(action)) {
+				case "start", "stop", "restart":
+				default:
+					return fmt.Errorf("system_services.allowed[%q]: unbekannte Aktion %q (erlaubt: start, stop, restart)", name, action)
+				}
 			}
 		}
 	}
@@ -353,19 +454,27 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	src, err := c.TrustedKeySource()
+	if err != nil {
+		return err
+	}
+	if _, err := vbbsign.LoadTrustedPublishers(src.Entries); err != nil {
+		if c.Signing.TrustedKeys == nil {
+			return fmt.Errorf("öffentlicher Signaturschlüssel fehlt oder ist ungültig\nQuelle: %s\nVerzeichnis: %s\nErwartete Datei: %s\nUrsache: %w",
+				src.Origin, src.Dir, vbbsign.PublicKeyName, err)
+		}
+		return fmt.Errorf("signing.trusted_keys: %w", err)
+	}
 	return nil
 }
 
 // NewLogger erstellt den Logger aus der Konfiguration.
 func (c *Config) NewLogger() (*logging.Logger, error) {
 	return logging.New(logging.Options{
-		Level:        c.Log.Level,
-		File:         c.Log.File,
-		Console:      c.Log.Console,
-		EventLog:     c.Log.EventLog,
-		Service:      c.Name,
-		MaxSizeBytes: c.Log.MaxFileSize,
-		MaxFiles:     c.Log.MaxFiles,
+		Level:    c.Log.Level,
+		File:     c.Log.File,
+		Service:  c.Name,
+		Rotation: c.Log.Rotation,
 	})
 }
 

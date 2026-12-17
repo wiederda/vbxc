@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>VBXD API Explorer</title>
+  <style>/*__EXPLORER_CSS__*/</style>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>VBXD API Explorer</h1>
+        <p class="subtitle">Interaktive API-Dokumentation im Stil der FastAPI-Docs</p>
+      </div>
+      <span id="route-count" class="route-count"></span>
+    </div>
+  </header>
+
+  <main class="page">
+    <section class="intro" aria-label="Hinweise">
+      <p>
+        Alle Endpunkte stammen aus dem zentralen Routenregister. Endpunkt aufklappen,
+        mit <strong>Try it out</strong> die Felder öffnen und mit <strong>Execute</strong>
+        ausführen. Es werden keine Requests automatisch gesendet.
+      </p>
+    </section>
+
+    <section class="toolbar" aria-label="Endpunkte filtern">
+      <label class="toolbar-field">
+        <span>Methode</span>
+        <select id="method-filter">
+          <option value="">Alle Methoden</option>
+          <option value="GET">GET</option>
+          <option value="POST">POST</option>
+          <option value="PUT">PUT</option>
+          <option value="PATCH">PATCH</option>
+          <option value="DELETE">DELETE</option>
+          <option value="HEAD">HEAD</option>
+          <option value="OPTIONS">OPTIONS</option>
+          <option value="*">*</option>
+        </select>
+      </label>
+      <label class="toolbar-field toolbar-search">
+        <span>Filter</span>
+        <input id="route-filter" type="search" placeholder="Pfad, Handler oder Herkunft filtern …" autocomplete="off" spellcheck="false">
+      </label>
+    </section>
+
+    <section aria-label="Registrierte Endpunkte">
+      <div id="route-list" class="route-list"></div>
+      <p id="route-empty" class="empty" hidden>Keine passenden Endpunkte.</p>
+    </section>
+  </main>
+
+  <script id="route-data" type="application/json">__EXPLORER_ROUTES__</script>
+  <script>/*__EXPLORER_JS__*/</script>
+</body>
+</html>

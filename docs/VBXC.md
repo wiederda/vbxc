@@ -29,6 +29,12 @@ vbxc <quelle.vb>
 vbxc build windows|linux <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]
 vbxc build windows|linux <quelle.vb> --standalone [-o <programm>]
 
+- Dienstprogramme für VBXD werden automatisch mit ML-DSA-65 signiert; die Signatur liegt als `<datei.vbb>.sig` daneben. Die Signieridentität liegt fest im Signaturverzeichnis (`vbxc keygen`). Interaktive Programme für VBXR bleiben unsigniert. Einen optionalen `-sign`-Parameter gibt es nicht mehr.
+
+vbxc keygen
+
+- Erzeugt die ML-DSA-65-Signieridentität (`id_sig`, `id_sig.pub`) im Signaturverzeichnis: `VBX_SIGN_DIR` oder `~/.sign` (Windows: `%USERPROFILE%\.sign`). Das Verzeichnis wird bei Bedarf angelegt.
+
 vbxc dis <quelle.vb | ziel.vbb>
 vbxc ast <quelle.vb>
 vbxc -dryrun <quelle.vb>
@@ -156,13 +162,15 @@ angelegt wird. Bei einem Verstoß endet der Build mit Fehlercode und einer
 Meldung mit Quelldatei und Zeile; es entsteht keine VBB-Datei.
 
 - Timer-Namen sind innerhalb eines Dienstes eindeutig; Groß- und
-  Kleinschreibung wird nicht unterschieden. Ein doppelter `timer.Start` ist
-  ein Fehler.
+  Kleinschreibung wird nicht unterschieden. Ein doppelter `timer.Start` oder
+  `timer.StartDaily` ist ein Fehler, ebenso derselbe Name für beide Arten.
 - Jeder in `OnStart` gestartete Timer muss in `OnStop` gestoppt werden.
 - `OnStop` darf keinen Timer stoppen, der nicht in `OnStart` gestartet wurde.
 - `timer.StopAll()` in `OnStop` gilt als vollständige Bereinigung.
-- Timer-Namen in `timer.Start` und `timer.Stop` müssen Zeichenketten-Literale
-  sein; dynamische Namen werden abgelehnt.
+- Timer-Namen in `timer.Start`, `timer.StartDaily` und `timer.Stop` müssen
+  Zeichenketten-Literale sein; dynamische Namen werden abgelehnt.
+- Die Uhrzeit in `timer.StartDaily` muss ein Literal im Format `"HH:MM"` sein;
+  ungültige Werte werden beim Bauen gemeldet.
 
 ### 4.2 Eigenschaften
 
@@ -223,18 +231,37 @@ Ohne `-o` entsteht `app.exe` (Windows) bzw. `app` (Linux) neben der Quelldatei.
 
 **Runtime-Profile**
 
-| Profil | Inhalt | Größe (Windows/amd64) |
+| Profil | Inhalt | Größe (Windows/amd64, unkomprimiert) |
 |---|---|---:|
-| `core` | permanente Namensräume plus `string`, `crypt`, `map`, `convert`, `json`, `env`, `template`, `debug` | ca. 6,1 MB |
-| `net` | Kern plus `net`, `websocket`, `kuma`, `smtp`, `geo`, `cert`, `acme`, `keystore`, `password` | ca. 11,7 MB |
-| `db` | Kern plus `db` (SQLite, MSSQL, PostgreSQL) | ca. 14,5 MB |
-| `full` | alle Namensräume außer `api` und `timer` | ca. 29,7 MB |
+| `core` | permanente Namensräume plus `string`, `crypt`, `map`, `convert`, `json`, `env`, `template`, `debug` | ca. 6,4 MB |
+| `net` | Kern plus `net`, `websocket`, `kuma`, `smtp`, `geo`, `cert`, `acme`, `keystore`, `password` | ca. 11,8 MB |
+| `db` | Kern plus `db` (SQLite, MSSQL, PostgreSQL) | ca. 15,2 MB |
+| `full` | alle Namensräume außer `api` und `timer` | ca. 30,9 MB |
 
-Die Profile werden bei der Erstellung von VBXC gebaut und gzip-komprimiert
-eingebettet (`go run ./cmd/vbxprofiles`). Ein Profil enthält immer alle
-Namensräume seiner Gruppe; eine Anwendung mit `json` erhält also das Profil
-`core` mit weiteren Textfunktionen. Feiner wäre nur ein Linker-Schritt, der
-beim Standalone-Build nicht zur Verfügung steht.
+Die Profile werden bei der Erstellung von VBXC gebaut und als ein
+solid-komprimiertes zstd-Archiv mit Manifest eingebettet
+(`go run ./cmd/vbxprofiles`). Ein Profil enthält immer alle Namensräume seiner
+Gruppe; eine Anwendung mit `json` erhält also das Profil `core` mit weiteren
+Textfunktionen. Feiner wäre nur ein Linker-Schritt, der beim Standalone-Build
+nicht zur Verfügung steht.
+
+Das Archiv `cmd/vbxc/profiles/runtime.zst` enthält die Profile für Windows und
+Linux/amd64 in fester, paarweiser Reihenfolge (`windows/core`, `linux/core`,
+`windows/net`, `linux/net`, `windows/db`, `linux/db`, `windows/full`,
+`linux/full`). `cmd/vbxc/profiles/manifest.json` nennt für jedes Profil Ziel,
+Namen, Offset im unkomprimierten Datenstrom, Größe und SHA-256-Prüfsumme. Der
+Standalone-Build liest das kleinste passende Profil sequenziell aus dem Archiv,
+verwirft die vorhergehenden Daten und prüft Größe und Prüfsumme, bevor er es
+einbettet. Ein beschädigtes Archiv oder Manifest führt zu einer Fehlermeldung
+und nicht zu einem stillen Fehlbuild.
+
+Zusammen sind das rund 22,4 MiB komprimierte Daten; die VBXC-Binary wächst
+dadurch von etwa 30 MiB auf etwa 52–53 MiB. Das ist kein Debug-Symbol- oder
+Abhängigkeitsproblem: `-s -w` entfernt nur Symbole, nicht die eingebetteten
+Profildaten. `build/test_build.sh` erzeugt keine Profile, sondern bettet den
+vorhandenen Stand aus `cmd/vbxc/profiles` ein; `build/build.sh` ruft vorher
+`build/profiles.sh` auf. Ohne Archiv bleibt VBXC bei etwa 30 MiB, kann dann
+aber keine Standalone-Programme erzeugen.
 
 Der Namespace `web` gehört ausschließlich zu VBXW und ist in keinem Profil
 enthalten. Ein Standalone-Programm mit `#use web` wird deshalb mit dem Hinweis

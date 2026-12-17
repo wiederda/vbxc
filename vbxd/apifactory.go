@@ -4,14 +4,15 @@ import (
 	"context"
 	"errors"
 	"sync/atomic"
+	"time"
 
 	"vbxc/host"
 	"vbxc/vbxd/logging"
 )
 
-// ErrAPIUnavailable meldet, dass die laufende VBXD-Variante keine
-// HTTP-API-Implementierung enthält.
-var ErrAPIUnavailable = errors.New("HTTP-API ist in dieser VBXD-Variante nicht enthalten")
+// ErrAPIUnavailable meldet, dass keine HTTP-API-Implementierung installiert
+// ist.
+var ErrAPIUnavailable = errors.New("HTTP-API ist in dieser VBXD-Runtime nicht verfügbar")
 
 // APIServerConfig ist die hostneutrale Konfiguration des HTTP-Servers. Sie
 // enthält ausschließlich Typen aus dem Kern und aus host, damit der Kern keine
@@ -30,6 +31,14 @@ type APIServerConfig struct {
 	// ReadAllowed steuert, ob GET- und HEAD-Anfragen ausgeführt werden
 	// dürfen.
 	ReadAllowed bool
+	// ServiceName ist der Name des installierten Dienstes für den internen
+	// Standard-Healthcheck.
+	ServiceName string
+	// StartedAt ist der Startzeitpunkt des Dienstes.
+	StartedAt time.Time
+	// HealthCheck liefert den Betriebszustand des Dienstes. nil bedeutet
+	// betriebsbereit.
+	HealthCheck func() (ok bool, reason string)
 	// Handler führt die zu einer Route gehörende VBX-Prozedur aus.
 	Handler func(host.APIRequest, string) host.APIResponse
 }
@@ -42,8 +51,8 @@ type APIServer interface {
 	Route(method, path, handler string, requireAuth bool) error
 }
 
-// APIFactory erzeugt einen HTTP-Server. Die Implementierung wird von der
-// jeweiligen VBXD-Variante installiert (siehe Paket vbxd/apibridge).
+// APIFactory erzeugt einen HTTP-Server. Die Implementierung wird von VBXD
+// beim Prozessstart installiert (siehe Paket vbxd/apibridge).
 type APIFactory func(APIServerConfig, *logging.Logger) APIServer
 
 // apiFactoryHolder vermeidet die Speicherung eines nil-Interface in
@@ -63,8 +72,7 @@ func getAPIFactory() APIFactory {
 	return h.f
 }
 
-// APIAvailable meldet, ob diese VBXD-Variante eine HTTP-API-Implementierung
-// enthält.
+// APIAvailable meldet, ob eine HTTP-API-Implementierung installiert ist.
 func APIAvailable() bool {
 	return getAPIFactory() != nil
 }

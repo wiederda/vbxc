@@ -1,14 +1,12 @@
-// Package cli enthält die gemeinsamen Befehlsbausteine der VBXD-Varianten.
+// Package cli enthält die gemeinsamen Befehlsbausteine von VBXD.
 //
 // Das Paket kennt weder die Betriebssystemintegration (vbxd/service) noch die
-// HTTP-Serverimplementierung (vbxd/api). Dadurch bleibt es für alle drei
-// Varianten vbxd, vbxd-service und vbxd-api verwendbar, ohne deren bewusste
-// Grenzen zu verletzen.
+// HTTP-Serverimplementierung (vbxd/api). Dadurch bleibt es ohne direkte
+// Abhängigkeit zu beiden Bereichen verwendbar.
 package cli
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -105,15 +103,11 @@ func PrepareInstall(configArg string, f Flags) (*vbxd.Config, string, error) {
 	return cfg, configPath, nil
 }
 
-// LoadConfigFile lädt eine Konfigurationsdatei anhand eines Pfads oder der
-// Umgebungsvariablen VBXD_CONFIG.
+// LoadConfigFile lädt eine Konfigurationsdatei anhand eines Pfads.
 func LoadConfigFile(configArg string) (*vbxd.Config, string, error) {
 	configPath := strings.TrimSpace(configArg)
 	if configPath == "" {
-		configPath = strings.TrimSpace(os.Getenv("VBXD_CONFIG"))
-	}
-	if configPath == "" {
-		return nil, "", fmt.Errorf("kein Konfigurationspfad angegeben (Argument oder VBXD_CONFIG)")
+		return nil, "", fmt.Errorf("kein Konfigurationspfad angegeben")
 	}
 	abs, err := filepath.Abs(configPath)
 	if err != nil {

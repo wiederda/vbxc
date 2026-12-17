@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"vbxc/ast"
+	"vbxc/host"
 )
 
 // Timer-Prüfungen für Dienstprogramme (VBXD).
@@ -13,7 +14,7 @@ import (
 // Definitionen sollen deshalb bereits beim Bauen auffallen und nicht erst,
 // wenn der Dienst läuft. Geprüft werden:
 //
-//   - Jeder timer.Start-Aufruf besitzt einen Timer-Namen.
+//   - Jeder timer.Start- und timer.StartDaily-Aufruf besitzt einen Timer-Namen.
 //   - Timer-Namen sind innerhalb eines Dienstes eindeutig; Groß- und
 //     Kleinschreibung wird dabei nicht unterschieden.
 //   - Jeder in OnStart gestartete Timer wird in OnStop gestoppt.
@@ -21,6 +22,7 @@ import (
 //   - timer.StopAll() in OnStop gilt als vollständige Bereinigung.
 //   - Timer-Namen sind Zeichenketten-Literale. Dynamische Namen lassen sich
 //     nicht statisch prüfen und werden deshalb abgelehnt.
+//   - Die Uhrzeit von timer.StartDaily ist ein Literal im Format HH:MM.
 
 type timerScope uint8
 
@@ -153,12 +155,35 @@ func (v *timerValidator) timerName(loc ast.Loc, call string, args []ast.Expr) (s
 	return literal.Value, true
 }
 
+// checkDailyTime prüft die Uhrzeit eines täglichen Timers. Wie der Name muss
+// sie ein Literal sein, damit Tippfehler beim Bauen auffallen.
+func (v *timerValidator) checkDailyTime(loc ast.Loc, call string, args []ast.Expr) {
+	if v.err != nil {
+		return
+	}
+	if len(args) < 2 {
+		v.err = timerError(loc, "%s: Uhrzeit fehlt (erwartet: \"HH:MM\").", call)
+		return
+	}
+	literal, ok := args[1].(*ast.StringNode)
+	if !ok {
+		v.err = timerError(loc, "%s: Uhrzeit muss ein Zeichenketten-Literal im Format \"HH:MM\" sein.", call)
+		return
+	}
+	if _, _, err := host.ParseDailyTime(literal.Value); err != nil {
+		v.err = timerError(loc, "%s: %v.", call, err)
+	}
+}
+
 func (v *timerValidator) checkCall(loc ast.Loc, name string, args []ast.Expr, scope timerScope) {
 	switch {
-	case strings.EqualFold(name, "timer.Start"):
+	case strings.EqualFold(name, "timer.Start"), strings.EqualFold(name, "timer.StartDaily"):
 		timerName, ok := v.timerName(loc, name, args)
 		if ok {
 			v.addStart(loc, timerName, scope)
+		}
+		if strings.EqualFold(name, "timer.StartDaily") {
+			v.checkDailyTime(loc, name, args)
 		}
 	case strings.EqualFold(name, "timer.Stop"):
 		timerName, ok := v.timerName(loc, name, args)

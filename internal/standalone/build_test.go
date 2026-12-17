@@ -9,6 +9,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"vbxc/bytecode"
 	"vbxc/compiler"
@@ -23,8 +24,11 @@ func testProfiles(t *testing.T) fs.FS {
 	t.Helper()
 	root := filepath.Join("..", "..", "cmd", "vbxc")
 	fsys := os.DirFS(root)
-	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(ProfileBinaryPath("windows", "core")))); err != nil {
+	if _, err := fs.Stat(fsys, ProfileArchivePath); err != nil {
 		t.Skip("Runtime-Profile nicht gebaut (go run ./cmd/vbxprofiles)")
+	}
+	if _, err := fs.Stat(fsys, ProfileManifestPath); err != nil {
+		t.Skip("Runtime-Profil-Manifest nicht gebaut (go run ./cmd/vbxprofiles)")
 	}
 	return fsys
 }
@@ -226,6 +230,83 @@ func TestBuildSizesReflectProfiles(t *testing.T) {
 	const vbxrWindowsSize = 31254528
 	if core.Size >= vbxrWindowsSize {
 		t.Fatalf("Kernprogramm (%d Byte) ist nicht kleiner als vbxr (%d Byte)", core.Size, vbxrWindowsSize)
+	}
+}
+
+// TestBuildAllProfiles prüft alle vier Profilvarianten für Windows und Linux.
+func TestBuildAllProfiles(t *testing.T) {
+	profiles := testProfiles(t)
+	cases := []struct {
+		profile string
+		modules []string
+	}{
+		{"core", nil},
+		{"net", []string{"net"}},
+		{"db", []string{"db"}},
+		{"full", []string{"db", "net", "git"}},
+	}
+	for _, target := range []string{"windows", "linux"} {
+		for _, tc := range cases {
+			t.Run(target+"/"+tc.profile, func(t *testing.T) {
+				ext := ""
+				if target == "windows" {
+					ext = ".exe"
+				}
+				out := filepath.Join(t.TempDir(), "app"+ext)
+				res, err := Build(Options{
+					Chunk: compileForTest(t, "Print 1\n", tc.modules...), Source: "app.vb",
+					Target: target, Out: out, Profiles: profiles, Version: "test",
+				})
+				if err != nil {
+					t.Fatalf("Build: %v", err)
+				}
+				if res.Profile != tc.profile {
+					t.Fatalf("Profil = %q, erwartet %q", res.Profile, tc.profile)
+				}
+				data, err := os.ReadFile(out)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if target == "windows" {
+					if len(data) < 2 || !bytes.Equal(data[:2], []byte("MZ")) {
+						t.Fatal("Ausgabe ist keine PE-Datei")
+					}
+				} else if len(data) < 4 || !bytes.Equal(data[:4], []byte{0x7F, 'E', 'L', 'F'}) {
+					t.Fatal("Ausgabe ist keine ELF-Datei")
+				}
+			})
+		}
+	}
+}
+
+func TestBuildMissingProfiles(t *testing.T) {
+	_, err := Build(Options{
+		Chunk: compileForTest(t, "Print 1\n"), Source: "app.vb",
+		Target: "windows", Out: filepath.Join(t.TempDir(), "app.exe"),
+		Profiles: fstest.MapFS{}, Version: "test",
+	})
+	if err == nil {
+		t.Fatal("Build ohne Profile wurde akzeptiert")
+	}
+	if !strings.Contains(err.Error(), "keine Runtime-Profile") {
+		t.Fatalf("Fehlertext = %q", err)
+	}
+}
+
+func TestBuildRejectsInvalidManifest(t *testing.T) {
+	profiles := fstest.MapFS{
+		ProfileManifestPath: &fstest.MapFile{Data: []byte("{}")},
+	}
+	_, err := Build(Options{
+		Chunk: compileForTest(t, "Print 1\n"), Source: "app.vb",
+		Target: "windows", Out: filepath.Join(t.TempDir(), "app.exe"),
+		Profiles: profiles, Version: "test",
+	})
+	if err == nil {
+		t.Fatal("Build mit ungültigem Manifest wurde akzeptiert")
+	}
+	if !strings.Contains(err.Error(), "Manifest") || !strings.Contains(err.Error(), "ungültig") {
+		t.Fatalf("Fehlertext = %q", err)
 	}
 }
 

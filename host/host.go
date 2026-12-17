@@ -8,9 +8,44 @@
 package host
 
 import (
+	"fmt"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 )
+
+// ParseDailyTime liest eine Uhrzeit im 24-Stunden-Format. Erlaubt sind "06:00"
+// und "6:00"; Stunden 0-23, Minuten 0-59. Maßgeblich ist die lokale Systemzeit.
+func ParseDailyTime(text string) (hour, minute int, err error) {
+	t := strings.TrimSpace(text)
+	parts := strings.Split(t, ":")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("Uhrzeit %q: erwartet HH:MM (24-Stunden-Format)", text)
+	}
+	h := strings.TrimSpace(parts[0])
+	m := strings.TrimSpace(parts[1])
+	if h == "" || m == "" || len(h) > 2 || len(m) > 2 {
+		return 0, 0, fmt.Errorf("Uhrzeit %q: erwartet HH:MM (24-Stunden-Format)", text)
+	}
+	hour, err = strconv.Atoi(h)
+	if err != nil {
+		return 0, 0, fmt.Errorf("Uhrzeit %q: erwartet HH:MM (24-Stunden-Format)", text)
+	}
+	minute, err = strconv.Atoi(m)
+	if err != nil {
+		return 0, 0, fmt.Errorf("Uhrzeit %q: erwartet HH:MM (24-Stunden-Format)", text)
+	}
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+		return 0, 0, fmt.Errorf("Uhrzeit %q: außerhalb des gültigen Bereichs (00:00 bis 23:59)", text)
+	}
+	return hour, minute, nil
+}
+
+// FormatDailyTime liefert die Uhrzeit im Format HH:MM.
+func FormatDailyTime(hour, minute int) string {
+	return fmt.Sprintf("%02d:%02d", hour, minute)
+}
 
 // Level sind die Schweregrade der Protokollierung.
 type Level int
@@ -69,6 +104,11 @@ type Host interface {
 
 	// Timer
 	TimerStart(name string, interval time.Duration, oneShot bool) error
+	// TimerStartDaily startet einen Timer, der täglich zur angegebenen lokalen
+	// Uhrzeit ausgelöst wird.
+	TimerStartDaily(name string, hour, minute int) error
+	// TimerDaily liefert die Uhrzeit eines täglichen Timers.
+	TimerDaily(name string) (hour, minute int, err error)
 	TimerStop(name string) error
 	TimerStopAll() error
 	TimerRestart(name string) error
@@ -94,6 +134,9 @@ type Host interface {
 	// Aufrufe aus der VBB, damit die HTTP-Berechtigungen nicht umgangen
 	// werden können.
 	ServiceControlAllowed(action, name string) error
+	// LogServiceControlError protokolliert einen Fehler bei der Ausführung
+	// einer zuvor freigegebenen Dienstaktion.
+	LogServiceControlError(action, name string, err error)
 }
 
 // Der Host ist prozessweit eindeutig. VBXD betreibt genau eine Runtime pro

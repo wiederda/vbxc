@@ -26,10 +26,9 @@ import (
 // timers.max_concurrent).
 func startTimerService(t *testing.T, name, program string, shutdownTimeoutMs int, adjust ...func(*Config)) *Runtime {
 	t.Helper()
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.Name = name
 	cfg.Program = program
-	cfg.Log.Console = false
 	cfg.ShutdownTimeout = shutdownTimeoutMs
 	for _, fn := range adjust {
 		fn(&cfg)

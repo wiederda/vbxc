@@ -13,7 +13,7 @@ Thread-sicher via `sync.RWMutex`.
 - **Parameter:**
   - `path`: Pfad zur JSON-Datei.
 - **Rückgabe:**
-  `StrVal` (`"OK"`) bei Erfolg, `ErrorVal` bei Fehler.
+  `StrVal` (`"ok"`) bei Erfolg, `ErrorVal` bei Fehler.
 
 ---
 
@@ -25,7 +25,7 @@ Thread-sicher via `sync.RWMutex`.
 - **Parameter:**
   - `path`: Optional. Neuer Zielpfad.
 - **Rückgabe:**
-  `StrVal` (`"OK"`) bei Erfolg, `ErrorVal` bei Fehler.
+  `StrVal` (`"ok"`) bei Erfolg, `ErrorVal` bei Fehler.
 
 ---
 
@@ -46,7 +46,7 @@ Thread-sicher via `sync.RWMutex`.
 - **Parameter:**
   - `jsonStr`: JSON als String (muss ein Objekt `{}` sein).
 - **Rückgabe:**
-  `StrVal` (`"OK"`) bei Erfolg, `ErrorVal` bei Fehler.
+  `StrVal` (`"ok"`) bei Erfolg, `ErrorVal` bei Fehler.
 
 ---
 
@@ -69,7 +69,7 @@ Thread-sicher via `sync.RWMutex`.
   - `path`: Pfad zum Zielschlüssel.
   - `value`: Zu setzender Wert.
 - **Rückgabe:**
-  `StrVal` (`"OK"`), `ErrorVal` bei Fehler.
+  `StrVal` (`"ok"`), `ErrorVal` bei Fehler.
 
 ---
 
@@ -80,7 +80,7 @@ Thread-sicher via `sync.RWMutex`.
 - **Parameter:**
   - `path`: Pfad zum zu löschenden Schlüssel.
 - **Rückgabe:**
-  `StrVal` (`"OK"`), `ErrorVal` bei Fehler.
+  `StrVal` (`"ok"`), `ErrorVal` bei Fehler.
 
 ---
 
@@ -93,7 +93,7 @@ Thread-sicher via `sync.RWMutex`.
   - `alterSchlüssel`: Bisheriger Schlüsselname.
   - `neuerSchlüssel`: Neuer Schlüsselname.
 - **Rückgabe:**
-  `StrVal` (`"OK"`) bei Erfolg. `ErrorVal` wenn Schlüssel leer sind, der Pfad nicht gefunden wurde, der Pfad kein Objekt ist, oder `alterSchlüssel` nicht existiert.
+  `StrVal` (`"ok"`) bei Erfolg. `ErrorVal` wenn Schlüssel leer sind, der Pfad nicht gefunden wurde, der Pfad kein Objekt ist, oder `alterSchlüssel` nicht existiert.
 
 ---
 
@@ -137,7 +137,7 @@ Thread-sicher via `sync.RWMutex`.
   - `path`: Pfad zum Array.
   - `value`: Anzuhängender Wert.
 - **Rückgabe:**
-  `StrVal` (`"OK"`), `ErrorVal` bei Fehler.
+  `StrVal` (`"ok"`), `ErrorVal` bei Fehler.
 
 ---
 
@@ -172,7 +172,7 @@ Thread-sicher via `sync.RWMutex`.
   - `key`: Schlüsselname.
   - `value`: Zu setzender Wert.
 - **Rückgabe:**
-  `StrVal` (`"OK"`), `ErrorVal` wenn `obj` keine Map ist.
+  `StrVal` (`"ok"`), `ErrorVal` wenn `obj` keine Map ist.
 
 ---
 

@@ -9,8 +9,10 @@ import "embed"
 //
 //	go run ./cmd/vbxprofiles        (bzw. build/profiles)
 //
-// Fehlt der Ordnerinhalt in einem Entwicklungsbuild, arbeitet VBXC normal; nur
-// der Standalone-Build meldet dann, dass keine Profile eingebettet sind.
+// Ergebnis sind ein gemeinsames zstd-Archiv (runtime.zst) und ein Manifest
+// (manifest.json). Fehlt der Ordnerinhalt in einem Entwicklungsbuild, arbeitet
+// VBXC normal; nur der Standalone-Build meldet dann, dass keine Profile
+// eingebettet sind.
 //
 //go:embed all:profiles
 var embeddedProfiles embed.FS

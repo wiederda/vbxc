@@ -7,15 +7,16 @@ import (
 	"strings"
 )
 
-// EnvironmentVariables sind die Umgebungsvariablen, die VBXD wie VBXR
-// auswertet. Sie wirken auf WASM-Plugins und den FFmpeg-Aufruf. Bei der
-// Dienstinstallation werden sie aus der aufrufenden Umgebung übernommen und
-// dauerhaft im Dienst hinterlegt, weil ein Dienst die Umgebung seiner
+// EnvironmentVariables sind die Umgebungsvariablen, die VBXD auswertet. Sie
+// wirken auf WASM-Plugins, den FFmpeg-Aufruf und das Signaturverzeichnis. Bei
+// der Dienstinstallation werden sie aus der aufrufenden Umgebung übernommen
+// und dauerhaft im Dienst hinterlegt, weil ein Dienst die Umgebung seiner
 // Installationsshell nicht erbt.
 var EnvironmentVariables = []string{
 	"VBX_FFMPEG",
 	"VBX_PLUGIN_PATH",
 	"VBX_PLUGIN_CACHE",
+	"VBX_SIGN_DIR",
 }
 
 // ServiceEnvironment liest die unterstützten Umgebungsvariablen aus der
@@ -41,7 +42,7 @@ func ServiceEnvironment() ([]string, error) {
 // "ffmpeg" bleiben unverändert und werden vom Dienst über PATH gesucht.
 func normalizeEnvironmentValue(key, value string) string {
 	switch key {
-	case "VBX_PLUGIN_PATH", "VBX_PLUGIN_CACHE":
+	case "VBX_PLUGIN_PATH", "VBX_PLUGIN_CACHE", "VBX_SIGN_DIR":
 		if abs, err := filepath.Abs(value); err == nil {
 			return filepath.Clean(abs)
 		}

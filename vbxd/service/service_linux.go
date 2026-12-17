@@ -14,6 +14,7 @@ import (
 	"syscall"
 
 	"vbxc/vbxd"
+	"vbxc/vbxd/logging"
 )
 
 const systemdDir = "/etc/systemd/system"
@@ -43,38 +44,8 @@ func Install(cfg *vbxd.Config, configPath string, opts InstallOptions) error {
 		return fmt.Errorf("Dienst '%s' existiert bereits (%s)", cfg.Name, unitPath(cfg.Name))
 	}
 
-	workDir := cfg.WorkingDir
-	if workDir == "" {
-		workDir = filepath.Dir(cfg.Program)
-	}
-	var b strings.Builder
-	b.WriteString("[Unit]\n")
-	b.WriteString("Description=" + firstNonEmpty(cfg.Description, cfg.DisplayName, cfg.Name) + "\n")
-	b.WriteString("After=network.target\n\n")
-	b.WriteString("[Service]\n")
-	b.WriteString("Type=simple\n")
-	b.WriteString(fmt.Sprintf("ExecStart=\"%s\" service run \"%s\" \"%s\"\n", exe, cfg.Name, configPath))
-	b.WriteString("WorkingDirectory=" + workDir + "\n")
-	b.WriteString("Environment=" + systemdEnvironmentValue("VBXD_HOME="+vbxd.Home()) + "\n")
-	// Wie bei VBXR wirkende Umgebungsvariablen übernimmt die Unit aus der
-	// Installationsumgebung. systemd selbst reicht die Shell-Umgebung nicht
-	// weiter; deshalb werden die Werte fest in die Unit geschrieben.
-	for _, kv := range env {
-		b.WriteString("Environment=" + systemdEnvironmentValue(kv) + "\n")
-	}
-	b.WriteString("Restart=on-failure\nRestartSec=5\n")
-	user := strings.TrimSpace(opts.User)
-	if strings.EqualFold(user, "LocalSystem") {
-		user = ""
-	}
-	if user != "" {
-		b.WriteString("User=" + user + "\n")
-	}
-	if startType != "disabled" {
-		b.WriteString("\n[Install]\nWantedBy=multi-user.target\n")
-	}
-
-	if err := os.WriteFile(unitPath(cfg.Name), []byte(b.String()), 0o644); err != nil {
+	content := systemdUnitContent(cfg, configPath, exe, env, startType, opts.User)
+	if err := os.WriteFile(unitPath(cfg.Name), []byte(content), 0o644); err != nil {
 		return fmt.Errorf("Unit-Datei schreiben: %w", err)
 	}
 	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
@@ -136,22 +107,73 @@ func Status(name string) (string, error) {
 	}
 }
 
-// Run wird von systemd gestartet ("vbxd service run <name> [konfiguration]").
+// Run wird von systemd oder als Containerprozess gestartet.
 func Run(name, configPath string) error {
-	cfg, _, err := loadServiceConfig(name, configPath)
-	if err != nil {
-		return err
+	container := strings.TrimSpace(os.Getenv("VBXD_CONTAINER")) == "1"
+	if !container && strings.TrimSpace(os.Getenv("INVOCATION_ID")) == "" {
+		return errors.New("VBXD kann nur als systemd-Dienst oder Containerprozess gestartet werden; Dienstprogramme werden mit 'vbxd service install' installiert und über systemd gestartet")
 	}
-	// Ein systemd-Dienst besitzt keine interaktive Konsole. Im Container
-	// (kein INVOCATION_ID/JOURNAL_STREAM) bleibt die Konfiguration
-	// maßgeblich, damit 'log.console' die Ausgabe für 'docker logs' liefert.
-	// Die JSON-Datei wird dabei nicht verändert.
-	if os.Getenv("INVOCATION_ID") != "" || os.Getenv("JOURNAL_STREAM") != "" {
-		cfg.Log.Console = false
+
+	// Der Fehlstartzähler wird vor dem Laden der Konfiguration gelesen. So
+	// werden auch Fehler in Konfiguration, Signaturprüfung und Logger
+	// gezählt. Der Ersatzlogger wird nur geöffnet, wenn die reguläre
+	// Loggerinitialisierung keinen Logger liefert.
+	key := failStateKey(name, configPath)
+	guard := newFailStartGuard(name, configPath, defaultFailStartStore(), nil)
+	var activeLog *logging.Logger
+	var fallbackLog *logging.Logger
+	fallbackTried := false
+	defer func() {
+		if activeLog != nil {
+			_ = activeLog.Close()
+		}
+		if fallbackLog != nil {
+			_ = fallbackLog.Close()
+		}
+	}()
+	ensureLogger := func() {
+		if activeLog != nil || fallbackLog != nil || fallbackTried {
+			return
+		}
+		fallbackTried = true
+		fallbackLog = failStartFallbackLogger(key)
+		if fallbackLog != nil {
+			guard.setLogger(fallbackLog)
+		}
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-	return vbxd.RunConfig(ctx, cfg)
+	err := guard.Guard(func() (retErr error) {
+		defer func() {
+			if rec := recover(); rec != nil {
+				ensureLogger()
+				panic(rec)
+			}
+		}()
+		if container && strings.TrimSpace(configPath) == "" {
+			ensureLogger()
+			return errors.New("Containerbetrieb: VBXD_CONFIG ist nicht gesetzt")
+		}
+		path, err := resolveConfigPath(name, configPath)
+		if err != nil {
+			ensureLogger()
+			return err
+		}
+		// Reguläre Logausgaben gehen ausschließlich in die Logdatei; eine
+		// Konsolenausgabe gibt es nicht.
+		cfg, startupLog, err := vbxd.Startup(path)
+		if startupLog != nil {
+			activeLog = startupLog
+			guard.setLogger(startupLog)
+		} else {
+			ensureLogger()
+		}
+		if err != nil {
+			return err
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return vbxd.RunConfigWithLoggerAndStartHook(ctx, cfg, activeLog, guard.success)
+	})
+	return err
 }
 
 func systemctl(action, name string) error {
@@ -160,13 +182,4 @@ func systemctl(action, name string) error {
 		return fmt.Errorf("systemctl %s %s: %v: %s", action, unitName(name), err, strings.TrimSpace(string(out)))
 	}
 	return nil
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return v
-		}
-	}
-	return "VBXD"
 }

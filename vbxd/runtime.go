@@ -8,6 +8,7 @@
 package vbxd
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"vbxc/host"
 	"vbxc/jit"
 	"vbxc/value"
+	"vbxc/vbbsign"
 	"vbxc/vbxd/logging"
 	"vbxc/vm"
 )
@@ -41,8 +43,15 @@ type timerEntry struct {
 	name     string
 	interval time.Duration
 	oneShot  bool
-	enabled  atomic.Bool
-	warned   atomic.Bool
+
+	// daily kennzeichnet einen täglichen Timer; hour:minute ist dann die
+	// lokale Uhrzeit. interval/oneShot bleiben für Intervall-Timer.
+	daily  bool
+	hour   int
+	minute int
+
+	enabled atomic.Bool
+	warned  atomic.Bool
 
 	// run serialisiert die Rückrufe dieses Timers über alle Generationen
 	// hinweg. Ein Neustart darf nicht neben einem noch laufenden Rückruf
@@ -98,11 +107,21 @@ type Runtime struct {
 	stopping atomic.Bool
 	started  atomic.Bool
 
-	// apiFailed merkt, ob ein api.Start-Aufruf fehlgeschlagen ist. Der
-	// Dienststart gilt dann als fehlgeschlagen, auch wenn das Programm den
-	// Fehlerwert ignoriert. apiStartErr hält die zugrunde liegende Ursache,
-	// damit der Dienststart sie in seinem einzelnen Fehlerereignis nennt.
-	// apiStartErr wird unter apiMu gelesen und geschrieben.
+	// startedAtNano speichert den Dienststartzeitpunkt (Unix-Nano) für den
+	// internen Healthcheck.
+	startedAtNano atomic.Int64
+
+	// now und nextDaily sind Testhaken für tägliche Timer; im Betrieb nil.
+	now       func() time.Time
+	nextDaily func(now time.Time, hour, minute int) time.Time
+
+	// apiFailed merkt, ob der letzte API-Initialisierungsversuch
+	// fehlgeschlagen ist. Der Dienststart gilt dann als fehlgeschlagen, auch
+	// wenn das Programm den Fehlerwert ignoriert. apiStartErr hält die
+	// zugrunde liegende Ursache, damit der Dienststart sie in seinem einzelnen
+	// Fehlerereignis nennt. Ein erfolgreicher Start oder ein abgeschlossener
+	// Stop setzt beides zurück. Beide Felder werden unter apiMu gelesen und
+	// geschrieben.
 	apiFailed   atomic.Bool
 	apiStartErr error
 }
@@ -141,6 +160,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	if r.started.Load() {
 		return errors.New("Runtime läuft bereits")
 	}
+	r.startedAtNano.Store(r.clock().UnixNano())
 	if err := r.load(ctx); err != nil {
 		return err
 	}
@@ -169,11 +189,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		_ = r.stopAPI(2 * time.Second)
 		return fmt.Errorf("Dienststart fehlgeschlagen: %w", err)
 	}
-	if r.apiFailed.Load() {
-		// Ursache unter apiMu lesen, bevor stopAPI denselben Mutex anfordert.
-		r.apiMu.Lock()
-		cause := r.apiStartErr
-		r.apiMu.Unlock()
+	if failed, cause := r.apiStartFailure(); failed {
 		r.stopAllTimers()
 		_ = r.stopAPI(2 * time.Second)
 		if cause != nil {
@@ -191,12 +207,20 @@ func (r *Runtime) Start(ctx context.Context) error {
 }
 
 func (r *Runtime) load(ctx context.Context) error {
-	f, err := os.Open(r.cfg.Program)
+	data, err := os.ReadFile(r.cfg.Program)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	chunk, prog, err := jit.LoadRunFile(f)
+	// Verbindliche Signaturprüfung vor dem Laden und damit vor jeder
+	// Ausführung. Geprüft werden genau die Bytes, die anschließend geladen
+	// werden; dadurch gibt es kein Zeitfenster zwischen Prüfung und Ausführung.
+	publisher, err := r.verifyProgram(data)
+	if err != nil {
+		return err
+	}
+	r.log.Infof("Signatur geprüft: Herausgeber %s (Fingerabdruck %s)", publisher.Name, publisher.Fingerprint)
+
+	chunk, prog, err := jit.LoadRunFile(bytes.NewReader(data))
 	if err != nil {
 		return err
 	}
@@ -218,6 +242,25 @@ func (r *Runtime) load(ctx context.Context) error {
 	r.vm.Out = r.log.Writer()
 	r.vm.SetJIT(prog)
 	return nil
+}
+
+// verifyProgram prüft die Programmdaten gegen die Signaturdatei und die
+// konfigurierten Herausgeber. Die Prüfung ist Pflicht: Es gibt weder eine
+// Konfigurationsoption noch einen alternativen Startweg, der sie überspringt.
+func (r *Runtime) verifyProgram(data []byte) (vbbsign.Publisher, error) {
+	entries, err := r.cfg.TrustedKeyEntries()
+	if err != nil {
+		return vbbsign.Publisher{}, fmt.Errorf("Signaturprüfung nicht möglich: %w", err)
+	}
+	publishers, err := vbbsign.LoadTrustedPublishers(entries)
+	if err != nil {
+		return vbbsign.Publisher{}, fmt.Errorf("Signaturprüfung nicht möglich: %w", err)
+	}
+	publisher, err := vbbsign.VerifyBytes(r.cfg.Program, data, publishers)
+	if err != nil {
+		return vbbsign.Publisher{}, fmt.Errorf("Signaturprüfung fehlgeschlagen: %w", err)
+	}
+	return publisher, nil
 }
 
 func (r *Runtime) timeout() time.Duration {
@@ -499,6 +542,12 @@ func (r *Runtime) callLifecycle(name string, timeout time.Duration) error {
 // Das gilt auch über einen Neustart hinweg: Ein Name ist immer nur einmal
 // aktiv, und ein neuer Rückruf beginnt erst nach dem Ende des vorigen.
 
+// Timer gibt es in zwei Arten, die sich dieselbe Verwaltung teilen:
+//   - Intervall-Timer (timer.Start): Auslösung nach Ablauf des Intervalls,
+//     optional einmalig.
+//   - Tägliche Timer (timer.StartDaily): Auslösung jeden Tag zur festgelegten
+//     lokalen Uhrzeit, unabhängig vom Startzeitpunkt des Dienstes.
+//
 // timerKey bildet den Schlüssel der Timermap. Timer-Namen werden innerhalb
 // eines Dienstes ohne Beachtung der Groß-/Kleinschreibung verglichen.
 func timerKey(name string) string { return strings.ToLower(name) }
@@ -532,6 +581,7 @@ func (r *Runtime) TimerStart(name string, interval time.Duration, oneShot bool) 
 	}
 	entry.interval = interval
 	entry.oneShot = oneShot
+	entry.daily = false
 	r.startTimerLocked(entry)
 	r.timersMu.Unlock()
 
@@ -539,7 +589,60 @@ func (r *Runtime) TimerStart(name string, interval time.Duration, oneShot bool) 
 	return nil
 }
 
-// TimerStop stoppt einen Timer. Definition und Intervall bleiben erhalten,
+// TimerStartDaily erstellt einen Timer, der täglich zur angegebenen lokalen
+// Uhrzeit ausgelöst wird, oder aktualisiert einen vorhandenen. Ein erneuter
+// Start erzeugt keinen zweiten Timer, sondern übernimmt Uhrzeit und Typ.
+func (r *Runtime) TimerStartDaily(name string, hour, minute int) error {
+	if name == "" {
+		return errors.New("Name darf nicht leer sein")
+	}
+	if hour < 0 || hour > 23 || minute < 0 || minute > 59 {
+		return fmt.Errorf("Uhrzeit außerhalb des gültigen Bereichs (00:00 bis 23:59)")
+	}
+	if r.stopping.Load() {
+		return errors.New("Dienst wird beendet")
+	}
+
+	r.timersMu.Lock()
+	if r.stopping.Load() {
+		r.timersMu.Unlock()
+		return errors.New("Dienst wird beendet")
+	}
+	key := timerKey(name)
+	entry, ok := r.timers[key]
+	if !ok {
+		entry = &timerEntry{name: name, run: make(chan struct{}, 1)}
+		r.timers[key] = entry
+	} else {
+		r.stopTimerLocked(entry)
+	}
+	entry.daily = true
+	entry.hour = hour
+	entry.minute = minute
+	entry.interval = 0
+	entry.oneShot = false
+	r.startTimerLocked(entry)
+	r.timersMu.Unlock()
+
+	r.log.Debugf("Timer '%s' gestartet (täglich %s)", name, host.FormatDailyTime(hour, minute))
+	return nil
+}
+
+// TimerDaily liefert die Uhrzeit eines täglichen Timers.
+func (r *Runtime) TimerDaily(name string) (int, int, error) {
+	r.timersMu.Lock()
+	defer r.timersMu.Unlock()
+	entry, ok := r.timers[timerKey(name)]
+	if !ok {
+		return 0, 0, fmt.Errorf("Timer '%s' existiert nicht", name)
+	}
+	if !entry.daily {
+		return 0, 0, fmt.Errorf("Timer '%s' ist ein Intervall-Timer", name)
+	}
+	return entry.hour, entry.minute, nil
+}
+
+// TimerStop stoppt einen Timer. Definition und Zeitplan bleiben erhalten,
 // damit Restart den Timer später wieder aufnehmen kann.
 func (r *Runtime) TimerStop(name string) error {
 	r.timersMu.Lock()
@@ -567,8 +670,8 @@ func (r *Runtime) TimerStopAll() error {
 	return nil
 }
 
-// TimerRestart startet einen Timer mit seinem zuletzt gespeicherten Intervall
-// neu.
+// TimerRestart startet einen Timer mit seinem zuletzt gespeicherten Zeitplan
+// neu (Intervall oder tägliche Uhrzeit).
 func (r *Runtime) TimerRestart(name string) error {
 	if r.stopping.Load() {
 		return errors.New("Dienst wird beendet")
@@ -591,7 +694,7 @@ func (r *Runtime) TimerRestart(name string) error {
 
 // TimerSetInterval ändert das Intervall eines Timers. Ein laufender Timer
 // beginnt die Zeitmessung neu; ein gestoppter Timer übernimmt nur den neuen
-// Wert und bleibt gestoppt.
+// Wert und bleibt gestoppt. Für tägliche Timer gibt es kein Intervall.
 func (r *Runtime) TimerSetInterval(name string, interval time.Duration) error {
 	if interval <= 0 {
 		return errors.New("Intervall muss größer als 0 sein")
@@ -608,6 +711,10 @@ func (r *Runtime) TimerSetInterval(name string, interval time.Duration) error {
 	if !ok {
 		r.timersMu.Unlock()
 		return fmt.Errorf("Timer '%s' existiert nicht", name)
+	}
+	if entry.daily {
+		r.timersMu.Unlock()
+		return fmt.Errorf("Timer '%s' ist ein täglicher Timer und hat kein Intervall", name)
 	}
 	entry.interval = interval
 	if entry.running {
@@ -675,6 +782,9 @@ func (r *Runtime) TimerInterval(name string) (time.Duration, error) {
 	if !ok {
 		return 0, fmt.Errorf("Timer '%s' existiert nicht", name)
 	}
+	if entry.daily {
+		return 0, fmt.Errorf("Timer '%s' ist ein täglicher Timer und hat kein Intervall", name)
+	}
 	return entry.interval, nil
 }
 
@@ -687,7 +797,12 @@ func (r *Runtime) startTimerLocked(entry *timerEntry) {
 	entry.enabled.Store(true)
 	entry.warned.Store(false)
 	interval, oneShot := entry.interval, entry.oneShot
+	daily, hour, minute := entry.daily, entry.hour, entry.minute
 	r.wg.Add(1)
+	if daily {
+		go r.runDailyTimer(entry, hour, minute, stop)
+		return
+	}
 	go r.runTimer(entry, interval, oneShot, stop)
 }
 
@@ -876,36 +991,73 @@ func (r *Runtime) fireTimer(entry *timerEntry, stop <-chan struct{}) {
 // APIStart startet den HTTP-Server.
 func (r *Runtime) APIStart() error {
 	if !r.cfg.API.Enabled {
-		return errors.New("HTTP-API ist in der Konfiguration deaktiviert (api.enabled)")
+		return r.failAPIStart(errors.New("HTTP-API ist in der Konfiguration deaktiviert (api.enabled)"))
 	}
 	if r.stopping.Load() {
-		return errors.New("Dienst wird beendet")
+		return r.failAPIStart(errors.New("Dienst wird beendet"))
 	}
 	r.apiMu.Lock()
 	defer r.apiMu.Unlock()
 	if r.api == nil {
 		srv, err := r.newAPIServer()
 		if err != nil {
+			r.recordAPIFailureLocked(err)
 			return err
 		}
 		r.api = srv
 	}
 	if r.api.Started() {
+		// Die API läuft bereits; das ist kein Initialisierungsfehler.
+		r.clearAPIFailureLocked()
 		return errors.New("HTTP-Server läuft bereits")
 	}
 	if err := r.api.Start(); err != nil {
-		r.apiFailed.Store(true)
-		r.apiStartErr = err
-		r.log.Errorf("HTTP-API konnte nicht gestartet werden: %v", err)
-		// Beim Dienststart meldet der Aufrufer genau einen Startfehler
-		// (EventServiceStartFailed) mit dieser Ursache. Nur im laufenden
-		// Betrieb entsteht zusätzlich ein eigenes Ereignis.
-		if r.started.Load() {
-			r.log.EventAPIStartFailed(err)
-		}
+		r.recordAPIFailureLocked(err)
 		return err
 	}
+	r.clearAPIFailureLocked()
 	return nil
+}
+
+// failAPIStart protokolliert einen Startfehler, der vor dem Zugriff auf apiMu
+// festgestellt wurde, und merkt ihn für Runtime.Start.
+func (r *Runtime) failAPIStart(err error) error {
+	r.apiMu.Lock()
+	defer r.apiMu.Unlock()
+	r.recordAPIFailureLocked(err)
+	return err
+}
+
+// recordAPIFailureLocked merkt einen fehlgeschlagenen API-Start und
+// protokolliert die Ursache. apiMu muss gehalten werden.
+func (r *Runtime) recordAPIFailureLocked(err error) {
+	r.apiFailed.Store(true)
+	r.apiStartErr = err
+	if r.log == nil {
+		return
+	}
+	r.log.Errorf("HTTP-API konnte nicht gestartet werden: %v", err)
+	// Beim Dienststart meldet der Aufrufer genau einen Startfehler
+	// (EventServiceStartFailed) mit dieser Ursache. Nur im laufenden
+	// Betrieb entsteht zusätzlich ein eigenes Ereignis.
+	if r.started.Load() {
+		r.log.EventAPIStartFailed(err)
+	}
+}
+
+// clearAPIFailureLocked setzt den Fehlerzustand zurück. apiMu muss gehalten
+// werden.
+func (r *Runtime) clearAPIFailureLocked() {
+	r.apiFailed.Store(false)
+	r.apiStartErr = nil
+}
+
+// apiStartFailure liefert den Zustand des letzten API-Startversuchs. Die
+// Ursache wird vor einer Bereinigung durch stopAPI gelesen.
+func (r *Runtime) apiStartFailure() (bool, error) {
+	r.apiMu.Lock()
+	defer r.apiMu.Unlock()
+	return r.apiFailed.Load(), r.apiStartErr
 }
 
 // APIStop stoppt den HTTP-Server.
@@ -916,20 +1068,33 @@ func (r *Runtime) APIStop() error {
 func (r *Runtime) stopAPI(timeout time.Duration) error {
 	r.apiMu.Lock()
 	srv := r.api
-	r.apiMu.Unlock()
 	if srv == nil || !srv.Started() {
+		// Ein Stop im nicht gestarteten Zustand darf keinen veralteten
+		// Startfehler für spätere Startzyklen hinterlassen.
+		r.clearAPIFailureLocked()
+		r.apiMu.Unlock()
 		return nil
 	}
+	r.apiMu.Unlock()
 	if timeout <= 0 {
 		timeout = time.Second
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	return srv.Stop(ctx)
+	err := srv.Stop(ctx)
+	if err == nil {
+		r.apiMu.Lock()
+		r.clearAPIFailureLocked()
+		r.apiMu.Unlock()
+	}
+	return err
 }
 
 // APIRoute registriert einen Endpunkt.
 func (r *Runtime) APIRoute(method, path, handler string, requireAuth bool) error {
+	if !r.cfg.API.Enabled {
+		return errors.New("HTTP-API ist in der Konfiguration deaktiviert (api.enabled)")
+	}
 	r.apiMu.Lock()
 	defer r.apiMu.Unlock()
 	if r.api == nil {
@@ -943,32 +1108,52 @@ func (r *Runtime) APIRoute(method, path, handler string, requireAuth bool) error
 }
 
 // ServiceControlAllowed prüft die Dienststeuerung aus der Konfiguration
-// (api.permissions.services). Die Prüfung erfolgt unabhängig vom Aufrufweg und
+// (system_services.allowed). Die Prüfung erfolgt unabhängig vom Aufrufweg und
 // gilt damit auch für direkte Aufrufe aus der VBB. Dienstnamen werden ohne
-// Beachtung der Groß-/Kleinschreibung verglichen.
+// Beachtung der Groß-/Kleinschreibung verglichen. Jede Verweigerung wird
+// protokolliert.
 func (r *Runtime) ServiceControlAllowed(action, name string) error {
-	perms := r.cfg.API.Permissions.Services
-	if !perms.Enabled {
-		return errors.New("Dienststeuerung ist deaktiviert (api.permissions.services.enabled)")
+	err := r.serviceControlAllowed(action, name)
+	if err != nil && r.log != nil {
+		r.log.Warnf("Dienststeuerung verweigert: %v", err)
 	}
-	name = strings.TrimSpace(name)
-	var allowed []string
-	switch strings.ToLower(strings.TrimSpace(action)) {
-	case "start":
-		allowed = perms.Start
-	case "stop":
-		allowed = perms.Stop
-	case "restart":
-		allowed = perms.Restart
+	return err
+}
+
+// serviceControlAllowed enthält die eigentliche Prüfung. Fehlt die
+// Freigabeliste, wird jede Aktion verweigert; es gibt keinen Schalter, der
+// fehlende Angaben als uneingeschränkte Erlaubnis interpretiert.
+func (r *Runtime) serviceControlAllowed(action, name string) error {
+	if r.cfg == nil || r.cfg.SystemServices == nil {
+		return errors.New("Dienststeuerung ist nicht freigegeben (system_services.allowed fehlt in der Konfiguration)")
+	}
+	action = strings.ToLower(strings.TrimSpace(action))
+	switch action {
+	case "start", "stop", "restart":
 	default:
 		return fmt.Errorf("unbekannte Dienstaktion %q", action)
 	}
-	for _, entry := range allowed {
-		if strings.EqualFold(strings.TrimSpace(entry), name) {
+	name = strings.TrimSpace(name)
+	actions, ok := r.cfg.SystemServices.AllowedActions(name)
+	if !ok {
+		return fmt.Errorf("Dienst %q ist nicht freigegeben (system_services.allowed)", name)
+	}
+	for _, allowed := range actions {
+		if strings.EqualFold(strings.TrimSpace(allowed), action) {
 			return nil
 		}
 	}
-	return fmt.Errorf("Dienst %q ist für %q nicht freigegeben", name, strings.ToLower(strings.TrimSpace(action)))
+	return fmt.Errorf("Aktion %q ist für Dienst %q nicht freigegeben", action, name)
+}
+
+// LogServiceControlError protokolliert einen Ausführungsfehler einer zuvor
+// freigegebenen Dienstaktion.
+func (r *Runtime) LogServiceControlError(action, name string, err error) {
+	if err == nil || r.log == nil {
+		return
+	}
+	r.log.Errorf("Dienstaktion %q für Dienst %q fehlgeschlagen: %v",
+		strings.ToLower(strings.TrimSpace(action)), name, err)
 }
 
 func (r *Runtime) newAPIServer() (APIServer, error) {
@@ -980,7 +1165,7 @@ func (r *Runtime) newAPIServer() (APIServer, error) {
 	// Prüfung ebenfalls, damit eine bestehende Konfiguration nicht
 	// ungeschützt weiterläuft.
 	authEnabled := r.cfg.API.Authentication.Enabled || r.cfg.EffectiveAPIKey() != ""
-	return factory(APIServerConfig{
+	srv := factory(APIServerConfig{
 		Bind:           r.cfg.API.Bind,
 		APIKey:         r.cfg.EffectiveAPIKey(),
 		AuthEnabled:    authEnabled,
@@ -990,8 +1175,36 @@ func (r *Runtime) newAPIServer() (APIServer, error) {
 		MaxBodyBytes:   r.cfg.API.MaxBodyBytes,
 		AccessCheck:    r.apiAccessAllowed,
 		ReadAllowed:    r.cfg.API.Permissions.Read,
+		ServiceName:    r.serviceName(),
+		StartedAt:      r.startedAt(),
+		HealthCheck:    r.apiHealth,
 		Handler:        r.handleAPI,
-	}, r.log), nil
+	}, r.log)
+	if srv == nil {
+		return nil, errors.New("API-Server konnte nicht erzeugt werden")
+	}
+	return srv, nil
+}
+
+// startedAt liefert den gespeicherten Dienststartzeitpunkt.
+func (r *Runtime) startedAt() time.Time {
+	n := r.startedAtNano.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
+}
+
+// apiHealth liefert den Betriebszustand für den internen Standard-Healthcheck.
+// Der Standard ist bewusst schlank und prüft keine externen Abhängigkeiten.
+func (r *Runtime) apiHealth() (bool, string) {
+	if r.stopping.Load() {
+		return false, "Dienst wird beendet"
+	}
+	if !r.started.Load() {
+		return false, "Dienst ist nicht betriebsbereit"
+	}
+	return true, ""
 }
 
 // apiAccessAllowed ruft die optionale VBX-Funktion OnAccess(ip) auf. Fehlt

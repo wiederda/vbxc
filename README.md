@@ -115,7 +115,8 @@ serverseitig ausgeführt und seine Ausgabe ersetzt den Block. Eine kompilierte
 `.vbb` wird nicht benötigt. Mit `vbxw install` kann VBXW als Windows-Dienst,
 systemd-Unit oder launchd-Daemon eingerichtet werden.
 
-Weitere Informationen: [VBXW - Webserver](docs/VBXW.md) und
+Weitere Informationen: [VBXW - Webserver](docs/VBXW.md),
+[Freigegebene Namespaces](docs/VBXW-Namespaces.md) und
 [Web-Modul](md/web.md).
 
 Ein vollständiges, lauffähiges Beispiel mit Startseite, Session-Zähler,
@@ -134,10 +135,10 @@ Image setzt `VBXW_CONTAINER=1`; die Konfiguration erfolgt über
 `VBXW_*`-Umgebungsvariablen in Compose statt über eine `config.json`.
 
 VBXD wird getrennt davon mit `Dockerfile.vbxd` und `compose.vbxd.yaml`
-betrieben. Er verwendet weiterhin die vorhandene `config.json`;
-`VBXD_CONFIG` und `VBXD_HOME` legen nur Konfigurations- und Datenpfad fest.
-Ein Beispiel steht unter `deploy/vbxd/`, die technische Beschreibung
-in [VBXD - Dienst](docs/VBXD.md), Abschnitt 5.1.
+betrieben. Er verwendet weiterhin die vorhandene `vbxd.json`;
+`VBXD_CONTAINER`, `VBXD_CONFIG` und `VBXD_HOME` legen Containerstart,
+Konfigurations- und Datenpfad fest. Ein Beispiel steht unter `deploy/vbxd/`,
+die technische Beschreibung in [VBXD - Dienst](docs/VBXD.md), Abschnitt 5.1.
 
 ## Dokumentation
 
@@ -147,6 +148,7 @@ Die technische Dokumentation ist in separate Dokumente aufgeteilt:
 - [VBXR – Runtime](docs/VBXR.md)
 - [VBXD – Windows-Dienst](docs/VBXD.md)
 - [VBXW – Webserver](docs/VBXW.md)
+- [VBXW – Freigegebene Namespaces und Secure Dim](docs/VBXW-Namespaces.md)
 - [Web-Modul](md/web.md)
 - [Passwort-Modul](md/password.md)
 

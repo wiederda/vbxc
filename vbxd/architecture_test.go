@@ -55,50 +55,17 @@ func TestArchitectureBoundaries(t *testing.T) {
 
 	full := deps("./cmd/vbxd")
 	if !full["vbxc/vbxd/api"] || !full["vbxc/vbxd/service"] {
-		t.Error("Vollvariante muss API und Dienstintegration enthalten")
-	}
-
-	svc := deps("./cmd/vbxd-service")
-	if svc["vbxc/vbxd/api"] {
-		t.Error("vbxd-service importiert vbxc/vbxd/api")
-	}
-	if svc["vbxc/vbxd/apibridge"] {
-		t.Error("vbxd-service importiert vbxc/vbxd/apibridge")
-	}
-	if !svc["vbxc/vbxd/service"] {
-		t.Error("vbxd-service muss die Dienstintegration enthalten")
-	}
-
-	api := deps("./cmd/vbxd-api")
-	if api["vbxc/vbxd/service"] {
-		t.Error("vbxd-api importiert vbxc/vbxd/service")
-	}
-	if !api["vbxc/vbxd/apibridge"] || !api["vbxc/vbxd/api"] {
-		t.Error("vbxd-api muss die HTTP-API enthalten")
+		t.Error("VBXD muss API und Dienstintegration enthalten")
 	}
 }
 
-// TestNoForbiddenDependencyFiles stellt zusätzlich sicher, dass die
-// Einstiegspunkte ihre Grenzen nicht über direkte Importe umgehen, die von
-// Build-Tags verdeckt wären.
-func TestNoForbiddenDependencyFiles(t *testing.T) {
-	if testing.Short() {
-		t.Skip("Quelltextprüfung")
-	}
-	checks := []struct {
-		file      string
-		forbidden string
-	}{
-		{"../cmd/vbxd-service/main.go", `"vbxc/vbxd/api"`},
-		{"../cmd/vbxd-api/main.go", `"vbxc/vbxd/service"`},
-	}
-	for _, check := range checks {
-		data, err := os.ReadFile(check.file)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if strings.Contains(string(data), check.forbidden) {
-			t.Errorf("%s enthält den verbotenen Import %s", check.file, check.forbidden)
+// TestNoProductVariants stellt sicher, dass die abgeschafften Varianten
+// vbxd-service und vbxd-api nicht wieder eingeführt werden. VBXD enthält
+// Dienstbetrieb und HTTP-API in einem Einstiegspunkt.
+func TestNoProductVariants(t *testing.T) {
+	for _, dir := range []string{"../cmd/vbxd-service", "../cmd/vbxd-api"} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s existiert weiterhin", dir)
 		}
 	}
 }

@@ -99,9 +99,25 @@ func TestSystemdEnvironmentValue(t *testing.T) {
 	}
 }
 
-func TestEnvironmentVariablesMatchVBXR(t *testing.T) {
-	want := []string{"VBX_FFMPEG", "VBX_PLUGIN_PATH", "VBX_PLUGIN_CACHE"}
+func TestEnvironmentVariables(t *testing.T) {
+	want := []string{"VBX_FFMPEG", "VBX_PLUGIN_PATH", "VBX_PLUGIN_CACHE", "VBX_SIGN_DIR"}
 	if strings.Join(EnvironmentVariables, ",") != strings.Join(want, ",") {
 		t.Fatalf("Variablen: %v", EnvironmentVariables)
+	}
+}
+
+func TestServiceEnvironmentNormalizesSignDir(t *testing.T) {
+	clearEnvironment(t)
+	rel := filepath.Join("sign", "keys")
+	t.Setenv("VBX_SIGN_DIR", rel)
+
+	got, err := ServiceEnvironment()
+	if err != nil {
+		t.Fatalf("unerwarteter Fehler: %v", err)
+	}
+	wantAbs, _ := filepath.Abs(rel)
+	want := "VBX_SIGN_DIR=" + filepath.Clean(wantAbs)
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("Zuweisungen: %v, erwartet %q", got, want)
 	}
 }

@@ -2,9 +2,8 @@ package standalone
 
 import (
 	"bytes"
-	"compress/gzip"
+	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,7 +27,7 @@ type Options struct {
 	// Out ist der Zieldateiname.
 	Out string
 	// Profiles ist das eingebettete Dateisystem mit den Runtime-Profilen
-	// (Wurzel enthält "profiles/<ziel>_amd64/<profil>").
+	// (Wurzel enthält "profiles/runtime.zst" und "profiles/manifest.json").
 	Profiles fs.FS
 	// Version ist die VBXC-Version für das Manifest.
 	Version string
@@ -84,26 +83,22 @@ func Build(o Options) (Result, error) {
 
 	sizes, err := ProfileSize(o.Profiles, target)
 	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return res, missingProfilesError(target)
+		}
 		return res, err
 	}
 	if len(sizes) == 0 {
-		return res, fmt.Errorf(
-			"in dieser VBXC-Version sind keine Runtime-Profile für %s/amd64 eingebettet; "+
-				"bitte VBXC mit den Profilen bauen (go run ./cmd/vbxprofiles, siehe cmd/vbxc/profiles/README.md)", target)
+		return res, missingProfilesError(target)
 	}
 	profile, err := Select(analysis.Required, sizes)
 	if err != nil {
 		return res, err
 	}
 
-	profilePath := ProfileBinaryPath(target, profile.Name)
-	compressed, err := fs.ReadFile(o.Profiles, profilePath)
+	profileBytes, err := ReadProfile(o.Profiles, target, profile.Name)
 	if err != nil {
-		return res, fmt.Errorf("Runtime-Profil %q fehlt in dieser VBXC-Version: %w", profile.Name, err)
-	}
-	profileBytes, err := gunzip(compressed)
-	if err != nil {
-		return res, fmt.Errorf("Runtime-Profil %q ist beschädigt: %w", profile.Name, err)
+		return res, fmt.Errorf("Runtime-Profil %q konnte nicht bereitgestellt werden: %w", profile.Name, err)
 	}
 
 	var payload bytes.Buffer
@@ -160,14 +155,12 @@ func Build(o Options) (Result, error) {
 	return res, nil
 }
 
-// gunzip entpackt ein eingebettetes Runtime-Profil.
-func gunzip(data []byte) ([]byte, error) {
-	zr, err := gzip.NewReader(bytes.NewReader(data))
-	if err != nil {
-		return nil, err
-	}
-	defer zr.Close()
-	return io.ReadAll(zr)
+// missingProfilesError meldet fehlende Runtime-Profile mit dem Hinweis auf
+// den Profilbauer.
+func missingProfilesError(target string) error {
+	return fmt.Errorf(
+		"in dieser VBXC-Version sind keine Runtime-Profile für %s/amd64 eingebettet; "+
+			"bitte VBXC mit den Profilen bauen (go run ./cmd/vbxprofiles, siehe cmd/vbxc/profiles/README.md)", target)
 }
 
 // programName leitet einen Anzeigenamen aus Quelldatei oder Chunk ab.

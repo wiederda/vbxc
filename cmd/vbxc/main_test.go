@@ -1,12 +1,16 @@
 package main
 
 import (
+	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"vbxc/bytecode"
+	"vbxc/vbbsign"
 )
 
 func chunkWithProcs(names ...string) *bytecode.Chunk {
@@ -227,5 +231,141 @@ func TestUsesModule(t *testing.T) {
 	}
 	if usesModule(modules, "json") {
 		t.Error("nicht vorhandenes Modul wurde erkannt")
+	}
+}
+
+// buildVBXC baut das vbxc-Binary für Prozess-Tests und liefert dessen Pfad.
+func buildVBXC(t *testing.T, dir string) string {
+	t.Helper()
+	exeName := "vbxc"
+	if runtime.GOOS == "windows" {
+		exeName += ".exe"
+	}
+	exe := filepath.Join(dir, exeName)
+	build := exec.Command("go", "build", "-o", exe, ".")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("vbxc bauen: %v\n%s", err, out)
+	}
+	return exe
+}
+
+// runVBXC ruft vbxc mit festem Signaturverzeichnis auf.
+func runVBXC(t *testing.T, exe, keyDir string, args ...string) (string, error) {
+	t.Helper()
+	cmd := exec.Command(exe, args...)
+	cmd.Env = append(os.Environ(), vbbsign.KeyDirEnv+"="+keyDir)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
+}
+
+// TestBuildSignsVBB prüft den realen Kommandozeilenweg: "vbxc keygen" erzeugt
+// die Signieridentität, und jedes Dienstprogramm wird ohne zusätzliche Option
+// automatisch signiert. Interaktive Programme bleiben unsigniert für VBXR.
+func TestBuildSignsVBB(t *testing.T) {
+	if runtime.GOARCH != "amd64" {
+		t.Skip("Maschinencode-Tests benötigen amd64")
+	}
+	dir := t.TempDir()
+	exe := buildVBXC(t, dir)
+
+	keyDir := filepath.Join(dir, "sign")
+	out, err := runVBXC(t, exe, keyDir, "keygen")
+	if err != nil {
+		t.Fatalf("vbxc keygen: %v\n%s", err, out)
+	}
+	for _, name := range []string{vbbsign.PrivateKeyName, vbbsign.PublicKeyName} {
+		if _, err := os.Stat(filepath.Join(keyDir, name)); err != nil {
+			t.Fatalf("keygen hat %s nicht angelegt: %v", name, err)
+		}
+	}
+	// Eine zweite Identität überschreibt den vorhandenen Schlüssel nicht.
+	out, err = runVBXC(t, exe, keyDir, "keygen")
+	if err == nil || !strings.Contains(out, "existiert bereits") {
+		t.Fatalf("zweites keygen wurde nicht abgelehnt: %v\n%s", err, out)
+	}
+
+	marker := filepath.ToSlash(filepath.Join(dir, "ablauf.txt"))
+	src := writeSourceFile(t, dir, "dienst.vb", fmt.Sprintf(`file.AppendLine("%s", "hauptteil")
+
+Sub OnStart()
+    file.AppendLine("%s", "start")
+End Sub
+
+Sub OnStop()
+    file.AppendLine("%s", "stop")
+End Sub
+`, marker, marker, marker))
+	program := filepath.Join(dir, "dienst.vbb")
+	if out, err := runVBXC(t, exe, keyDir, "build", "windows", src, "-o", program); err != nil {
+		t.Fatalf("vbxc build (Dienst): %v\n%s", err, out)
+	}
+	if _, err := os.Stat(vbbsign.SignaturePath(program)); err != nil {
+		t.Fatalf("Dienstprogramm wurde nicht automatisch signiert: %v", err)
+	}
+
+	publishers, err := vbbsign.LoadTrustedPublishers([]string{keyDir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := vbbsign.VerifyFile(program, publishers); err != nil {
+		t.Fatalf("erzeugte VBB ist nicht gültig signiert: %v", err)
+	}
+
+	// Interaktive Programme für VBXR werden nicht signiert.
+	interactiveSrc := writeSourceFile(t, dir, "interaktiv.vb", "file.AppendLine(\"x.txt\", \"hallo\")\n")
+	interactive := filepath.Join(dir, "interaktiv.vbb")
+	if out, err := runVBXC(t, exe, keyDir, "build", "windows", interactiveSrc, "-o", interactive); err != nil {
+		t.Fatalf("vbxc build (interaktiv): %v\n%s", err, out)
+	}
+	if _, err := os.Stat(vbbsign.SignaturePath(interactive)); !os.IsNotExist(err) {
+		t.Fatalf("interaktives Programm wurde signiert: %v", err)
+	}
+}
+
+// TestBuildRejectsRemovedSignOption prüft, dass der frühere optionale
+// -sign-Parameter nicht mehr existiert.
+func TestBuildRejectsRemovedSignOption(t *testing.T) {
+	dir := t.TempDir()
+	exe := buildVBXC(t, dir)
+	src := writeSourceFile(t, dir, "interaktiv.vb", "file.AppendLine(\"x.txt\", \"hallo\")\n")
+	out, err := runVBXC(t, exe, filepath.Join(dir, "sign"), "build", "windows", src, "-sign")
+	if err == nil || !strings.Contains(out, "entfallen") {
+		t.Fatalf("-sign wurde nicht abgelehnt: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "interaktiv.vbb")); !os.IsNotExist(err) {
+		t.Fatalf("trotz Fehler wurde eine VBB angelegt: %v", err)
+	}
+}
+
+// TestBuildRejectsRemovedSignOptions prüft, dass die früheren Schlüsseloptionen
+// nicht mehr stillschweigend wirken.
+func TestBuildRejectsRemovedSignOptions(t *testing.T) {
+	dir := t.TempDir()
+	exe := buildVBXC(t, dir)
+	src := writeSourceFile(t, dir, "dienst.vb", "Sub OnStart()\nEnd Sub\n\nSub OnStop()\nEnd Sub\n")
+	for _, opt := range []string{"-signkey", "-signpass"} {
+		out, err := runVBXC(t, exe, filepath.Join(dir, "sign"), "build", "windows", src, opt, dir)
+		if err == nil || !strings.Contains(out, "nicht mehr unterstützt") {
+			t.Fatalf("%s wurde nicht abgelehnt: %v\n%s", opt, err, out)
+		}
+	}
+}
+
+// TestBuildServiceWithoutKeyFails stellt sicher, dass ein Dienstprogramm ohne
+// Signieridentität nicht als unsignierte VBB liegen bleibt.
+func TestBuildServiceWithoutKeyFails(t *testing.T) {
+	dir := t.TempDir()
+	exe := buildVBXC(t, dir)
+	src := writeSourceFile(t, dir, "dienst.vb", "Sub OnStart()\n    file.AppendLine(\"x.txt\", \"start\")\nEnd Sub\n\nSub OnStop()\nEnd Sub\n")
+	program := filepath.Join(dir, "dienst.vbb")
+	out, err := runVBXC(t, exe, filepath.Join(dir, "leer"), "build", "windows", src, "-o", program)
+	if err == nil || !strings.Contains(out, "Signierung fehlgeschlagen") {
+		t.Fatalf("Build ohne Signieridentität wurde nicht abgelehnt: %v\n%s", err, out)
+	}
+	if _, err := os.Stat(program); !os.IsNotExist(err) {
+		t.Fatalf("unsignierte VBB blieb liegen: %v", err)
+	}
+	if _, err := os.Stat(vbbsign.SignaturePath(program)); !os.IsNotExist(err) {
+		t.Fatalf("Signaturdatei blieb liegen: %v", err)
 	}
 }

@@ -3,8 +3,10 @@
 ' Bauen für Linux/amd64 (im Repository-Hauptverzeichnis):
 '   vbxc build linux deploy/vbxd/BeispielDienst.vb -o deploy/vbxd/BeispielDienst.vbb
 '
-' Die API-Route /api/status ist geschützt, sobald in vbxd.json
-' api.authentication.enabled gesetzt ist. /healthz stellt VBXD selbst bereit.
+' Die API-Routen unterliegen den Sicherheitsregeln aus vbxd.json.
+' GET / stellt den API Explorer automatisch bereit, GET /health den
+' Standard-Healthcheck. Die VBB kann den Healthcheck bei Bedarf über
+' api.Route("GET", "/health", "GetHealth") überschreiben.
 
 #use api
 

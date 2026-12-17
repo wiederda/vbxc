@@ -14,7 +14,6 @@
 package standalone
 
 import (
-	"io/fs"
 	"math"
 	"sort"
 	"strings"
@@ -22,7 +21,7 @@ import (
 
 // Profile beschreibt eine baubare Runtime-Variante.
 type Profile struct {
-	// Name ist der Dateiname des Profils und erscheint im Manifest.
+	// Name ist der Profilname und erscheint im Manifest.
 	Name string
 	// Description ist der Hilfetext für vbxc.
 	Description string
@@ -78,7 +77,7 @@ func tagsFor(namespaces []string) []string {
 
 // Profiles liefert die verfügbaren Profile in der Reihenfolge aufsteigender
 // erwarteter Größe. Der Standalone-Build prüft zusätzlich die tatsächliche
-// Dateigröße.
+// Größe aus dem Manifest.
 func Profiles() []Profile {
 	core := coreNamespaces
 	netNames := concat(core, []string{
@@ -140,7 +139,7 @@ func (p Profile) contains(names []string) bool {
 }
 
 // Select wählt das kleinste Profil, das alle required-Namensräume abdeckt.
-// sizes liefert die tatsächlichen Dateigrößen der Profile; fehlt ein Eintrag,
+// sizes liefert die Größen der eingebetteten Profile; fehlt ein Eintrag,
 // wird die Reihenfolge aus Profiles verwendet.
 func Select(required []string, sizes map[string]int64) (Profile, error) {
 	candidates := make([]Profile, 0, len(Profiles()))
@@ -180,24 +179,4 @@ func (e *UnsupportedError) Error() string {
 	return "kein Runtime-Profil enthält alle benötigten Namensräume (" +
 		strings.Join(e.Namespaces, ", ") + "); verfügbare Profile: " +
 		strings.Join(available, ", ")
-}
-
-// ProfileBinaryPath ist der Pfad eines Profils im eingebetteten Dateisystem.
-// Die Profile liegen gzip-komprimiert vor, damit VBXC nicht die ungekürzte
-// Summe aller Runtime-Varianten enthält.
-func ProfileBinaryPath(target, name string) string {
-	return "profiles/" + target + "_amd64/" + name + ".gz"
-}
-
-// ProfileSize liest die Größe eines eingebetteten Profils.
-func ProfileSize(fsys fs.FS, target string) (map[string]int64, error) {
-	sizes := make(map[string]int64)
-	for _, p := range Profiles() {
-		st, err := fs.Stat(fsys, ProfileBinaryPath(target, p.Name))
-		if err != nil {
-			continue
-		}
-		sizes[p.Name] = st.Size()
-	}
-	return sizes, nil
 }

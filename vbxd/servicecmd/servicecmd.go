@@ -1,8 +1,6 @@
-// Package servicecmd setzt die 'service'-Unterbefehle der VBXD-Varianten um.
+// Package servicecmd setzt die 'service'-Unterbefehle von VBXD um.
 //
-// Das Paket wird von vbxd (Full) und vbxd-service verwendet. vbxd-api
-// importiert es bewusst nicht, damit die API-Variante keine
-// Betriebssystem-Dienstverwaltung enthält.
+// Das Paket ist die Betriebssystem-Dienstverwaltung von vbxd.
 package servicecmd
 
 import (
@@ -23,11 +21,7 @@ const HelpText = `  service install <konfiguration.json> [--exe <pfad>]
                           Dienst deinstallieren
   service eventlog
                           Ereignisquelle VBX registrieren oder reparieren
-                          (Administrator; unter Windows)
-  service run <name> [<konfiguration.json>]
-                          Dienst im Vordergrund starten (intern: Dienstmanager
-                          oder Container)
-  service run             wie oben, Konfiguration aus VBXD_CONFIG`
+                          (Administrator; unter Windows)`
 
 // Run führt eine service-Aktion aus. args beginnt mit der Aktion.
 func Run(args []string, usage func()) error {
@@ -70,29 +64,19 @@ func Run(args []string, usage func()) error {
 		}
 		fmt.Printf("Ereignisquelle '%s' registriert.\n", logging.EventSource)
 		return nil
-	case "start", "stop", "status", "pause", "continue", "failguard":
+	case "start", "stop", "status", "pause", "continue", "failguard", "run":
 		return fmt.Errorf("'service %s' ist entfallen; die laufende Dienststeuerung erfolgt über das Betriebssystem (Windows: sc.exe, Linux: systemctl)", action)
-	case "run":
-		// Im Containerbetrieb wird der Pfad über VBXD_CONFIG übergeben;
-		// dann genügt 'service run' ohne weitere Argumente.
-		if len(pos) > 2 {
-			usage()
-		}
-		name := ""
-		if len(pos) >= 1 {
-			name = pos[0]
-		}
-		configPath := ""
-		if len(pos) == 2 {
-			configPath = pos[1]
-		}
-		if name == "" && configPath == "" && strings.TrimSpace(os.Getenv("VBXD_CONFIG")) == "" {
-			return fmt.Errorf("service run benötigt einen Dienstnamen, einen Konfigurationspfad oder VBXD_CONFIG")
-		}
-		return service.Run(name, configPath)
 	default:
 		return fmt.Errorf("unbekannte service-Aktion %q", action)
 	}
+}
+
+// RunService startet den Dienst im internen Dienstmodus oder als
+// Containerprozess. Der Aufruf erfolgt ausschließlich durch den
+// Betriebssystem-Dienstmanager oder den Container-Entrypoint; service.Run
+// lehnt einen manuellen Vordergrundstart ab.
+func RunService(name, configPath string) error {
+	return service.Run(name, configPath)
 }
 
 // Install bereitet die Konfiguration auf und installiert den Dienst.

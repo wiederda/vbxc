@@ -4,7 +4,11 @@
 //	                                    (nur VBXR-kompatible Programme)
 //	vbxc build windows|linux datei.vb [-o datei.vbb] [-service|-interactive]
 //	                                    Maschinencode-Datei schreiben; der
-//	                                    Modus wird aus OnStart/OnStop erkannt
+//	                                    Modus wird aus OnStart/OnStop erkannt.
+//	                                    Dienstprogramme werden automatisch mit
+//	                                    ML-DSA-65 signiert.
+//	vbxc keygen                         Signieridentität (ML-DSA-65) in
+//	                                    VBX_SIGN_DIR oder ~/.sign erzeugen
 //	vbxc build windows|linux datei.vb --standalone [-o programm]
 //	                                    eigenständig ausführbares Programm
 //	                                    (Runtime eingebettet, kein vbxr nötig)
@@ -34,6 +38,7 @@ import (
 	"vbxc/parser"
 	"vbxc/plugin"
 	"vbxc/stdlib"
+	"vbxc/vbbsign"
 )
 
 // Version wird beim Build per -ldflags "-X main.Version=..." gesetzt.
@@ -76,7 +81,12 @@ func usage() {
   vbxc build  windows|linux <datei.vb> [-o <datei.vbb>] [-service|-interactive]
                                       erzeugt eine Maschinencode-Datei (.vbb);
                                       OnStart + OnStop kennzeichnen automatisch ein
-                                      Dienstprogramm, sonst interaktiv
+                                      Dienstprogramm, sonst interaktiv. Dienst-
+                                      programme werden automatisch signiert
+                                      (<datei.vbb>.sig, vbxc keygen)
+  vbxc keygen
+                                      erzeugt die Signieridentität (id_sig,
+                                      id_sig.pub) in VBX_SIGN_DIR oder ~/.sign
   vbxc build  windows|linux <datei.vb> --standalone [-o <programm>]
                                       erzeugt eine eigenständige ausführbare Datei
                                       mit eingebetteter Runtime (keine .vbb, kein vbxr)
@@ -136,6 +146,8 @@ func printHelp(filter string, showConstants bool) {
 		fmt.Println("  vbxc <quelle.vb>                  Skript direkt ausführen (nur VBXR-kompatibel)")
 		fmt.Println("  vbxc build windows <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]  Maschinencode für Windows erzeugen")
 		fmt.Println("  vbxc build linux <quelle.vb> [-o <ziel.vbb>] [-service|-interactive]    Maschinencode für Linux erzeugen")
+		fmt.Println("  Dienstprogramme werden automatisch signiert (.vbb.sig); interaktive Programme nicht.")
+		fmt.Println("  vbxc keygen                                                            Signieridentität erzeugen (ML-DSA-65)")
 		fmt.Println("  vbxc build windows|linux <quelle.vb> --standalone [-o <programm>]       eigenständige EXE erzeugen")
 		fmt.Println("  OnStart + OnStop kennzeichnen automatisch ein Dienstprogramm (VBXD).")
 		fmt.Println("  vbxc -dryrun <quelle.vb>          Skript prüfen, ohne es auszuführen")
@@ -457,16 +469,22 @@ func build(args []string) {
 	interactiveMode := false
 	standaloneMode := false
 	rest := make([]string, 0, len(args))
-	for _, a := range args {
-		switch strings.ToLower(strings.TrimSpace(a)) {
+	for i := 0; i < len(args); i++ {
+		a := strings.TrimSpace(args[i])
+		name, _, _ := splitOption(a)
+		switch strings.ToLower(name) {
 		case "-service", "--service", "/service":
 			serviceMode = true
 		case "-interactive", "--interactive", "/interactive":
 			interactiveMode = true
 		case "-standalone", "--standalone", "/standalone":
 			standaloneMode = true
+		case "-sign", "--sign", "/sign":
+			die(fmt.Errorf("%s ist entfallen: Dienstprogramme werden automatisch signiert; interaktive Programme laufen unter VBXR und werden nicht signiert", name))
+		case "-signkey", "--signkey", "/signkey", "-signpass", "--signpass", "/signpass":
+			die(fmt.Errorf("%s wird nicht mehr unterstützt: Die Signieridentität liegt fest im Signaturverzeichnis (vbxc keygen)", name))
 		default:
-			rest = append(rest, a)
+			rest = append(rest, args[i])
 		}
 	}
 	if len(rest) != 2 && len(rest) != 4 {
@@ -538,7 +556,6 @@ func build(args []string) {
 	if err := checkBuildModules(mode, chunk); err != nil {
 		die(fmt.Errorf("%s: %w", in, err))
 	}
-
 	// Nicht-blockierende Plugin-Prüfung: Auf der Build-Maschine fehlende
 	// Plugin-WASM-Dateien sind hier kein Fehler (Build- und
 	// Ausführmaschine können unterschiedliche Plugin-Verzeichnisse
@@ -563,8 +580,76 @@ func build(args []string) {
 	if err := f.Close(); err != nil {
 		die(err)
 	}
+	// Dienstprogramme für VBXD werden immer signiert. Es gibt keinen Weg,
+	// unabsichtlich eine unsignierte Dienst-VBB zu erzeugen: Schlägt die
+	// Signierung fehl, wird die erzeugte Datei wieder entfernt.
+	if mode == bytecode.ModeService {
+		signer, err := loadSigner()
+		if err != nil {
+			os.Remove(out)
+			die(fmt.Errorf("%s: Signierung fehlgeschlagen: %w", in, err))
+		}
+		if err := vbbsign.SignFile(out, signer); err != nil {
+			os.Remove(out)
+			os.Remove(vbbsign.SignaturePath(out))
+			die(fmt.Errorf("%s: Signierung fehlgeschlagen: %w", in, err))
+		}
+		fmt.Printf("Signiert mit ML-DSA-65 (Herausgeber-Fingerabdruck %s) -> %s\n",
+			signer.Fingerprint(), vbbsign.SignaturePath(out))
+	}
 	fmt.Printf("%s: %d Regionen, %d Einstiege, %d Bytes Maschinencode (%d Instruktionen VM-Rückfall) -> %s [%s/amd64, Modus %s]\n",
 		in, stats.Regions, stats.Entries, stats.CodeBytes, stats.Skipped, out, target, chunk.Mode)
+}
+
+// loadSigner lädt die Signieridentität aus dem festen Signaturverzeichnis.
+func loadSigner() (*vbbsign.Signer, error) {
+	dir, err := vbbsign.KeyDir()
+	if err != nil {
+		return nil, err
+	}
+	signer, err := vbbsign.LoadSigner(dir, "")
+	if err != nil {
+		return nil, fmt.Errorf("%w (Signieridentität mit 'vbxc keygen' erzeugen)", err)
+	}
+	return signer, nil
+}
+
+// keygen erzeugt die Signieridentität im Signaturverzeichnis. Der private
+// Schlüssel wird unverschlüsselt abgelegt und ist damit über die Dateirechte
+// des Signaturverzeichnisses geschützt.
+func keygen(args []string) {
+	for _, a := range args {
+		if a == "-h" || a == "--help" || a == "/?" {
+			fmt.Println("Aufruf: vbxc keygen")
+			fmt.Println("Erzeugt ein ML-DSA-65-Schlüsselpaar (id_sig, id_sig.pub) im Signaturverzeichnis.")
+			return
+		}
+	}
+	if len(args) != 0 {
+		usage()
+	}
+	dir, err := vbbsign.KeyDir()
+	if err != nil {
+		die(err)
+	}
+	signer, err := vbbsign.CreateIdentity(dir)
+	if err != nil {
+		die(err)
+	}
+	fmt.Printf("Signieridentität erzeugt: %s\n", dir)
+	fmt.Printf("  Privater Schlüssel:  %s\n", signer.Path)
+	fmt.Printf("  Öffentlicher Schlüssel: %s\n", vbbsign.PublicKeyPath(dir))
+	fmt.Printf("  Herausgeber-Fingerabdruck: %s\n", signer.Fingerprint())
+	fmt.Println("Für VBXD ausschließlich id_sig.pub in VBX_SIGN_DIR oder neben vbxd ablegen; der private Schlüssel bleibt auf der Build-Maschine.")
+}
+
+// splitOption trennt "-name=wert" in Name und Wert. Ohne '=' bleibt der Wert
+// leer und hasValue ist false.
+func splitOption(a string) (name, value string, hasValue bool) {
+	if idx := strings.IndexByte(a, '='); idx >= 0 {
+		return a[:idx], a[idx+1:], true
+	}
+	return a, "", false
 }
 
 // buildStandalone erzeugt eine eigenständig ausführbare Datei. Das Profil
@@ -728,6 +813,9 @@ func main() {
 	switch cmd {
 	case "build":
 		build(args)
+
+	case "keygen":
+		keygen(args)
 
 	case "dis":
 		if len(args) != 1 {

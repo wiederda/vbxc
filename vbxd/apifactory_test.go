@@ -5,15 +5,16 @@ import (
 	"testing"
 )
 
-// TestAPIUnavailableWithoutFactory stellt sicher, dass eine Variante ohne
-// HTTP-API-Implementierung den API-Start und die Routenregistrierung mit einem
-// nachvollziehbaren Fehler ablehnt. Ein stiller No-op wäre ein
-// Sicherheitsrisiko, weil die VBB dann ohne laufenden Server weiterarbeitet.
+// TestAPIUnavailableWithoutFactory stellt sicher, dass eine Runtime ohne
+// installierte HTTP-API-Implementierung den API-Start und die
+// Routenregistrierung mit einem nachvollziehbaren Fehler ablehnt. Ein stiller
+// No-op wäre ein Sicherheitsrisiko, weil die VBB dann ohne laufenden Server
+// weiterarbeitet.
 func TestAPIUnavailableWithoutFactory(t *testing.T) {
 	SetAPIFactory(nil)
 	defer restoreTestAPIFactory()
 
-	cfg := DefaultConfig()
+	cfg := testConfig()
 	cfg.API.Enabled = true
 	rt := &Runtime{cfg: &cfg}
 

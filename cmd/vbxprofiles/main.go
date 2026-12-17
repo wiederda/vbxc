@@ -9,14 +9,15 @@
 //
 //	go run ./cmd/vbxprofiles
 //
-// Ergebnis: cmd/vbxc/profiles/<ziel>_amd64/<profil>
+// Ergebnis:
+//
+//	cmd/vbxc/profiles/runtime.zst    solid-komprimiertes zstd-Archiv
+//	cmd/vbxc/profiles/manifest.json  Offsets, Größen und Prüfsummen
 package main
 
 import (
-	"compress/gzip"
 	"flag"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -26,7 +27,7 @@ import (
 )
 
 func main() {
-	out := flag.String("out", filepath.Join("cmd", "vbxc", "profiles"), "Zielverzeichnis für die Profile")
+	out := flag.String("out", filepath.Join("cmd", "vbxc", "profiles"), "Zielverzeichnis für Archiv und Manifest")
 	root := flag.String("root", ".", "Modulwurzel (enthält go.mod)")
 	targetsFlag := flag.String("targets", "windows,linux", "Zielplattformen (kommagetrennt)")
 	goCmd := flag.String("go", "", "Go-Compiler (Standard: PATH bzw. VBX_GO)")
@@ -54,103 +55,121 @@ func run(root, out, targetsFlag, goCmd string, quiet bool) error {
 		return fmt.Errorf("%s enthält keine go.mod: %w", root, err)
 	}
 
-	targets := splitList(targetsFlag)
-	if len(targets) == 0 {
-		return fmt.Errorf("mindestens eine Zielplattform angeben")
+	targets, err := splitTargets(targetsFlag)
+	if err != nil {
+		return err
 	}
 
-	for _, target := range targets {
-		if target != "windows" && target != "linux" {
-			return fmt.Errorf("Zielplattform %q nicht unterstützt; erwartet: windows, linux", target)
-		}
-		dirName := target + "_amd64"
-		targetDir := filepath.Join(out, dirName)
-		// Alte Ausgaben entfernen, damit keine veralteten Profile eingebettet
-		// werden und die Zuordnung Name -> Datei eindeutig bleibt.
-		if err := os.RemoveAll(targetDir); err != nil {
-			return err
-		}
-		if err := os.MkdirAll(targetDir, 0o755); err != nil {
-			return err
-		}
-		for _, profile := range standalone.Profiles() {
-			tags := append([]string{"vbx_trim"}, profile.Tags...)
-			raw := filepath.Join(targetDir, profile.Name+".bin")
-			dst := filepath.Join(targetDir, profile.Name+".gz")
-			args := []string{
-				"build",
-				"-trimpath",
-				"-buildvcs=false",
-				"-ldflags", "-s -w",
-				"-tags", strings.Join(tags, ","),
-				"-o", raw,
-				"./cmd/vbxapp",
+	if err := os.MkdirAll(out, 0o755); err != nil {
+		return err
+	}
+	rawDir, err := os.MkdirTemp(out, ".vbxprofiles-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(rawDir)
+
+	// Profile in Archivreihenfolge bauen und sammeln: für jedes Profil erst
+	// Windows, dann Linux. So liegen die Plattformvarianten nebeneinander und
+	// das Linux-Profil kann auf das unmittelbar vorhergehende Windows-Profil
+	// verweisen.
+	var items []archiveItem
+	for _, profile := range standalone.Profiles() {
+		for _, target := range targets {
+			raw := filepath.Join(rawDir, target+"_amd64", profile.Name+".bin")
+			if err := os.MkdirAll(filepath.Dir(raw), 0o755); err != nil {
+				return err
 			}
 			if !quiet {
 				fmt.Printf("Profil %-6s %s/amd64 (%d Namensräume)\n", profile.Name, target, len(profile.Namespaces))
 			}
-			cmd := exec.Command(path, args...)
-			cmd.Dir = root
-			cmd.Env = append(os.Environ(), "GOOS="+target, "GOARCH=amd64", "CGO_ENABLED=0")
-			output, err := cmd.CombinedOutput()
-			if err != nil {
-				os.Remove(raw)
-				os.Remove(dst)
-				return fmt.Errorf("Profil %s für %s/amd64 konnte nicht gebaut werden: %w\n%s", profile.Name, target, err, strings.TrimSpace(string(output)))
+			if err := buildProfile(path, root, target, raw, profile.Tags); err != nil {
+				return fmt.Errorf("Profil %s für %s/amd64 konnte nicht gebaut werden: %w", profile.Name, target, err)
 			}
-			rawSize, err := compressFile(raw, dst)
-			if err != nil {
-				os.Remove(raw)
-				return err
-			}
-			os.Remove(raw)
 			if !quiet {
-				fmt.Printf("  -> %s (%s, %s gepackt)\n", dst, humanSize(rawSize), humanSize(fileSize(dst)))
+				fmt.Printf("  -> %s\n", humanSize(fileSize(raw)))
 			}
+			items = append(items, archiveItem{target: target, profile: profile.Name, path: raw})
 		}
 	}
+
+	archivePath := filepath.Join(out, filepath.Base(standalone.ProfileArchivePath))
+	entries, err := writeArchive(archivePath, items)
+	if err != nil {
+		return fmt.Errorf("Archiv konnte nicht erzeugt werden: %w", err)
+	}
+	manifest, err := standalone.EncodeProfileManifest(entries)
+	if err != nil {
+		return fmt.Errorf("Manifest konnte nicht erzeugt werden: %w", err)
+	}
+	manifestPath := filepath.Join(out, filepath.Base(standalone.ProfileManifestPath))
+	if err := writeFileAtomic(manifestPath, manifest, 0o644); err != nil {
+		return fmt.Errorf("Manifest konnte nicht geschrieben werden: %w", err)
+	}
+
+	// Die früheren Einzeldateien würden sonst zusätzlich eingebettet.
+	for _, target := range []string{"windows", "linux"} {
+		if err := os.RemoveAll(filepath.Join(out, target+"_amd64")); err != nil {
+			return err
+		}
+	}
+
 	if !quiet {
+		fmt.Printf("Archiv: %s (%s)\n", archivePath, humanSize(fileSize(archivePath)))
+		fmt.Printf("Manifest: %s (%d Profile)\n", manifestPath, len(entries))
 		fmt.Printf("Profile fertig: %s\n", out)
 	}
 	return nil
 }
 
-// compressFile packt src mit gzip nach dst und liefert die Rohgröße.
-func compressFile(src, dst string) (int64, error) {
-	in, err := os.Open(src)
+// buildProfile baut ein Runtime-Profil für eine Zielplattform.
+func buildProfile(goCmd, root, target, out string, profileTags []string) error {
+	tags := append([]string{"vbx_trim"}, profileTags...)
+	args := []string{
+		"build",
+		"-trimpath",
+		"-buildvcs=false",
+		"-ldflags", "-s -w",
+		"-tags", strings.Join(tags, ","),
+		"-o", out,
+		"./cmd/vbxapp",
+	}
+	cmd := exec.Command(goCmd, args...)
+	cmd.Dir = root
+	cmd.Env = append(os.Environ(), "GOOS="+target, "GOARCH=amd64", "CGO_ENABLED=0")
+	output, err := cmd.CombinedOutput()
 	if err != nil {
-		return 0, err
+		os.Remove(out)
+		return fmt.Errorf("%w\n%s", err, strings.TrimSpace(string(output)))
 	}
-	defer in.Close()
-	st, err := in.Stat()
-	if err != nil {
-		return 0, err
+	return nil
+}
+
+// splitTargets liefert die angeforderten Zielplattformen in kanonischer
+// Reihenfolge (windows vor linux), damit das Archiv unabhängig von der
+// Reihenfolge des Flags deterministisch bleibt.
+func splitTargets(s string) ([]string, error) {
+	requested := make(map[string]bool)
+	for _, part := range strings.Split(s, ",") {
+		part = strings.ToLower(strings.TrimSpace(part))
+		if part == "" {
+			continue
+		}
+		if part != "windows" && part != "linux" {
+			return nil, fmt.Errorf("Zielplattform %q nicht unterstützt; erwartet: windows, linux", part)
+		}
+		requested[part] = true
 	}
-	out, err := os.Create(dst)
-	if err != nil {
-		return 0, err
+	if len(requested) == 0 {
+		return nil, fmt.Errorf("mindestens eine Zielplattform angeben")
 	}
-	zw, err := gzip.NewWriterLevel(out, gzip.BestCompression)
-	if err != nil {
-		out.Close()
-		return 0, err
+	var out []string
+	for _, target := range []string{"windows", "linux"} {
+		if requested[target] {
+			out = append(out, target)
+		}
 	}
-	if _, err := io.Copy(zw, in); err != nil {
-		zw.Close()
-		out.Close()
-		os.Remove(dst)
-		return 0, err
-	}
-	if err := zw.Close(); err != nil {
-		out.Close()
-		os.Remove(dst)
-		return 0, err
-	}
-	if err := out.Close(); err != nil {
-		os.Remove(dst)
-		return 0, err
-	}
-	return st.Size(), nil
+	return out, nil
 }
 
 func fileSize(path string) int64 {
@@ -159,17 +178,6 @@ func fileSize(path string) int64 {
 		return 0
 	}
 	return st.Size()
-}
-
-func splitList(s string) []string {
-	var out []string
-	for _, part := range strings.Split(s, ",") {
-		part = strings.ToLower(strings.TrimSpace(part))
-		if part != "" {
-			out = append(out, part)
-		}
-	}
-	return out
 }
 
 func humanSize(n int64) string {

@@ -169,6 +169,70 @@ End Sub
 			wantErr:  true,
 			contains: "Zeichenketten-Literal",
 		},
+		{
+			name: "täglicher Timer mit gültiger Uhrzeit",
+			src: `
+Sub OnStart()
+    timer.StartDaily("daily", "06:00")
+End Sub
+Sub OnStop()
+    timer.Stop("daily")
+End Sub
+`,
+		},
+		{
+			name: "täglicher Timer ohne Stop wird abgelehnt",
+			src: `
+Sub OnStart()
+    timer.StartDaily("daily", "06:00")
+End Sub
+Sub OnStop()
+End Sub
+`,
+			wantErr:  true,
+			contains: "nicht gestoppt",
+		},
+		{
+			name: "ungültige Uhrzeit wird abgelehnt",
+			src: `
+Sub OnStart()
+    timer.StartDaily("daily", "25:00")
+End Sub
+Sub OnStop()
+    timer.StopAll()
+End Sub
+`,
+			wantErr:  true,
+			contains: "außerhalb des gültigen Bereichs",
+		},
+		{
+			name: "dynamische Uhrzeit wird abgelehnt",
+			src: `
+Dim zeit = "06:00"
+Sub OnStart()
+    timer.StartDaily("daily", zeit)
+End Sub
+Sub OnStop()
+    timer.StopAll()
+End Sub
+`,
+			wantErr:  true,
+			contains: "Zeichenketten-Literal",
+		},
+		{
+			name: "gleicher Name für Intervall- und täglichen Timer wird abgelehnt",
+			src: `
+Sub OnStart()
+    timer.Start("tick", 1000)
+    timer.StartDaily("tick", "06:00")
+End Sub
+Sub OnStop()
+    timer.StopAll()
+End Sub
+`,
+			wantErr:  true,
+			contains: "mehrfach gestartet",
+		},
 	}
 
 	for _, tc := range cases {

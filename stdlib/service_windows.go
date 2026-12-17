@@ -223,17 +223,20 @@ func initServiceFunctions() {
 
 		m, err := connectMgr(server)
 		if err != nil {
+			reportServiceError("start", name, err)
 			return valpkg.Value{Kind: valpkg.KindStr, Str: "error: " + err.Error()}
 		}
 		defer m.Disconnect()
 
 		s, err := m.OpenService(name)
 		if err != nil {
+			reportServiceError("start", name, err)
 			return valpkg.Value{Kind: valpkg.KindStr, Str: "error: " + err.Error()}
 		}
 		defer s.Close()
 
 		if err := s.Start(); err != nil {
+			reportServiceError("start", name, err)
 			return valpkg.Value{Kind: valpkg.KindStr, Str: "error: " + err.Error()}
 		}
 
@@ -256,17 +259,20 @@ func initServiceFunctions() {
 
 		m, err := connectMgr(server)
 		if err != nil {
+			reportServiceError("stop", name, err)
 			return valpkg.Value{Kind: valpkg.KindStr, Str: "error: " + err.Error()}
 		}
 		defer m.Disconnect()
 
 		s, err := m.OpenService(name)
 		if err != nil {
+			reportServiceError("stop", name, err)
 			return valpkg.Value{Kind: valpkg.KindStr, Str: "error: " + err.Error()}
 		}
 		defer s.Close()
 
 		if _, err := s.Control(svc.Stop); err != nil {
+			reportServiceError("stop", name, err)
 			return valpkg.Value{Kind: valpkg.KindStr, Str: "error: " + err.Error()}
 		}
 
@@ -288,22 +294,26 @@ func initServiceFunctions() {
 		}
 
 		go func() {
+			fail := func(err error) {
+				log.Println("Restart error:", err)
+				reportServiceError("restart", name, err)
+			}
 			m, err := connectMgr(server)
 			if err != nil {
-				log.Println("Restart error:", err)
+				fail(err)
 				return
 			}
 			defer m.Disconnect()
 
 			s, err := m.OpenService(name)
 			if err != nil {
-				log.Println("Restart error:", err)
+				fail(err)
 				return
 			}
 			defer s.Close()
 
 			if _, err := s.Control(svc.Stop); err != nil {
-				log.Println("Stop error:", err)
+				fail(err)
 				return
 			}
 
@@ -318,12 +328,12 @@ func initServiceFunctions() {
 			for !stopped {
 				select {
 				case <-stopTimeout:
-					log.Println("Stop timeout reached for service:", name)
+					fail(fmt.Errorf("Zeitüberschreitung beim Stoppen des Dienstes"))
 					return
 				case <-ticker.C:
 					status, err := s.Query()
 					if err != nil {
-						log.Println("Query error:", err)
+						fail(err)
 						return
 					}
 					if status.State == svc.Stopped {
@@ -334,7 +344,7 @@ func initServiceFunctions() {
 
 			// Phase 2: Starten
 			if err := s.Start(); err != nil {
-				log.Println("Start error:", err)
+				fail(err)
 				return
 			}
 
@@ -342,11 +352,12 @@ func initServiceFunctions() {
 			for {
 				select {
 				case <-startTimeout:
-					log.Println("Start timeout reached for service:", name)
+					fail(fmt.Errorf("Zeitüberschreitung beim Starten des Dienstes"))
 					return
 				case <-ticker.C:
 					status, err := s.Query()
 					if err != nil {
+						fail(err)
 						return
 					}
 					if status.State == svc.Running {

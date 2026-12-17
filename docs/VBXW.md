@@ -46,6 +46,9 @@ testbar.
 - Allgemeine VBX-Namespaces wie `math`, `file`, `json` oder `net` liegen in
   `stdlib` und stehen VBXC, VBXR, VBXD und den Standalone-Profilen zur
   Verfügung.
+- Die Freigabe und die Nutzungsregeln der optionalen Namespaces `net` und
+  `json` in VBXW-Seiten beschreibt `docs/VBXW-Namespaces.md`. Dieses Dokument
+  bleibt die Referenz für Serverbetrieb und Sicherheitsarchitektur.
 - Der Namespace `web` ist ausschließlich für VBXW bestimmt. Implementierung
   und Registrierung liegen in `vbxw/namespaces/web`; die Registrierung wird
   nur über `vbxw/vbxhtml` eingebunden.
