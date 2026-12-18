@@ -122,7 +122,9 @@ func New(dir string, opts Options) (*Site, error) {
 // Root liefert das freigegebene Verzeichnis.
 func (s *Site) Root() string { return s.root.Dir() }
 
-// ServeHTTP liefert statische Dateien aus und verarbeitet HTML-Seiten.
+// ServeHTTP liefert statische Dateien aus und delegiert dynamische Seiten an
+// Handle. Die Methode bleibt als net/http-Kompatibilitätsschnittstelle
+// erhalten.
 func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	file, ok := s.root.Resolve(r.URL.Path)
 	if !ok {
@@ -130,7 +132,17 @@ func (s *Site) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if isPage(file) {
-		s.servePage(w, r, file)
+		req, err := requestFromHTTP(r, s.maxBody)
+		if err != nil {
+			if errors.Is(err, errBodyTooLarge) {
+				http.Error(w, "Anfragetext zu groß", http.StatusRequestEntityTooLarge)
+			} else {
+				http.Error(w, "Anfragetext nicht lesbar", http.StatusBadRequest)
+			}
+			return
+		}
+		resp, _ := s.Handle(req)
+		writeResponse(w, r, resp)
 		return
 	}
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -161,42 +173,41 @@ func isPage(file string) bool {
 	return false
 }
 
-// servePage übersetzt die Seite bei Bedarf und führt sie für die Anfrage aus.
-func (s *Site) servePage(w http.ResponseWriter, r *http.Request, file string) {
-	body, err := readBody(r.Body, s.maxBody)
-	if err != nil {
-		if errors.Is(err, errBodyTooLarge) {
-			http.Error(w, "Anfragetext zu groß", http.StatusRequestEntityTooLarge)
-			return
-		}
-		http.Error(w, "Anfragetext nicht lesbar", http.StatusBadRequest)
-		return
+// Handle führt eine dynamische HTML-/HTM-Anfrage unabhängig vom
+// Transportprotokoll aus. Erwartete Request-, Seiten- und Laufzeitfehler
+// werden als sichere Response zurückgegeben. Ein nicht-nil Fehler bezeichnet
+// einen ungültig initialisierten Site-Empfänger; die sichere Response kann
+// trotzdem direkt verwendet werden.
+func (s *Site) Handle(req *web.Request) (*web.Response, error) {
+	if s == nil || s.root == nil {
+		return errorResponse(500, "interner Fehler"), errors.New("vbxhtml: Site nicht initialisiert")
 	}
-
-	req := web.NewRequest()
-	req.Method = r.Method
-	req.Path = r.URL.Path
-	req.RawQuery = r.URL.RawQuery
-	req.Headers = r.Header
-	req.Body = body
-	req.RemoteIP = clientIP(r.RemoteAddr)
-	req.Proto = r.Proto
-	req.Host = r.Host
-	req.Secure = r.TLS != nil
-	req.Cookies = web.ParseCookieHeader(r.Header.Get("Cookie"))
-	if err := req.ParseQuery(); err != nil {
-		http.Error(w, "ungültiger Query-String", http.StatusBadRequest)
-		return
+	if req == nil {
+		return errorResponse(400, "ungültige Anfrage"), nil
+	}
+	if int64(len(req.Body)) > s.maxBody {
+		return errorResponse(413, "Anfragetext zu groß"), nil
+	}
+	if req.Query == nil || req.RawQuery != "" {
+		if err := req.ParseQuery(); err != nil {
+			return errorResponse(400, "ungültiger Query-String"), nil
+		}
 	}
 	if err := req.ParseForm(); err != nil {
-		http.Error(w, "ungültige Formulardaten", http.StatusBadRequest)
-		return
+		return errorResponse(400, "ungültige Formulardaten"), nil
 	}
 	if err := req.ParseMultipart(s.maxBody); err != nil {
-		http.Error(w, "ungültige Upload-Daten", http.StatusBadRequest)
-		return
+		return errorResponse(400, "ungültige Upload-Daten"), nil
 	}
+	file, ok := s.root.Resolve(req.Path)
+	if !ok || !isPage(file) {
+		return errorResponse(404, "404 page not found"), nil
+	}
+	return s.handlePage(req, file)
+}
 
+// handlePage übersetzt die Seite bei Bedarf und führt sie für die Anfrage aus.
+func (s *Site) handlePage(req *web.Request, file string) (*web.Response, error) {
 	resp := web.NewResponse()
 	ctx := web.NewContext(req, resp)
 	ctx.Secure = req.Secure
@@ -205,8 +216,7 @@ func (s *Site) servePage(w http.ResponseWriter, r *http.Request, file string) {
 	// Eine abgelehnte Anfrage darf weder Seiten-Code ausführen noch
 	// Session-Daten verändern.
 	if s.csrf && !ctx.CSRFCheck() {
-		http.Error(w, "CSRF-Token fehlt oder ist ungültig", http.StatusForbidden)
-		return
+		return errorResponse(403, "CSRF-Token fehlt oder ist ungültig"), nil
 	}
 
 	entry, err := s.load(file)
@@ -215,15 +225,13 @@ func (s *Site) servePage(w http.ResponseWriter, r *http.Request, file string) {
 	}
 	if err != nil {
 		s.logger.Error("Seite fehlerhaft", "page", s.relative(file), "err", err)
-		http.Error(w, "interner Fehler", http.StatusInternalServerError)
-		return
+		return errorResponse(500, "interner Fehler"), nil
 	}
 	current := entry.page
-	if fragment := requestedFragment(r); fragment != "" {
+	if fragment := requestedFragment(req); fragment != "" {
 		selected, ok := current.fragments[fragment]
 		if !ok {
-			http.NotFound(w, r)
-			return
+			return errorResponse(404, "404 page not found"), nil
 		}
 		current = selected
 	}
@@ -242,22 +250,20 @@ func (s *Site) servePage(w http.ResponseWriter, r *http.Request, file string) {
 		return machine.Run(current.chunk)
 	})
 	if err != nil {
-		s.reportRuntimeError(r, file, current, err, secrets)
-		http.Error(w, "interner Fehler", http.StatusInternalServerError)
-		return
+		s.reportRuntimeError(req, file, current, err, secrets)
+		return errorResponse(500, "interner Fehler"), nil
 	}
 	if channel := secrets.responseLeak(resp); channel != "" {
 		// Die Antwort ist vollständig gepuffert und wurde noch nicht
 		// übertragen. Sie wird deshalb komplett verworfen.
 		s.logger.Error("Sicherheitsverstoß: vertraulicher Wert in der Antwort blockiert",
-			"method", r.Method,
-			"path", r.URL.Path,
+			"method", req.Method,
+			"path", req.Path,
 			"page", s.relative(file),
 			"channel", channel)
-		http.Error(w, "interner Fehler", http.StatusInternalServerError)
-		return
+		return errorResponse(500, "interner Fehler"), nil
 	}
-	writeResponse(w, r, resp)
+	return resp, nil
 }
 
 // load liefert die aktuelle Fassung einer Seite und hält sie für die Dauer
@@ -391,7 +397,7 @@ func (s *Site) closeEntry(entry *cacheEntry) {
 }
 
 // reportRuntimeError protokolliert einen Laufzeitfehler mit Seitenzeile.
-func (s *Site) reportRuntimeError(r *http.Request, file string, compiled *page, err error, secrets *secretStore) {
+func (s *Site) reportRuntimeError(r *web.Request, file string, compiled *page, err error, secrets *secretStore) {
 	var scriptErr *vm.ScriptError
 	if errors.As(err, &scriptErr) {
 		ref := originalSource(compiled.lineMap, scriptErr.Line)
@@ -403,13 +409,13 @@ func (s *Site) reportRuntimeError(r *http.Request, file string, compiled *page, 
 	message, redacted := secrets.redact(err.Error())
 	s.logger.Error("Anfrage fehlgeschlagen",
 		"method", r.Method,
-		"path", r.URL.Path,
+		"path", r.Path,
 		"page", s.relative(file),
 		"err", message)
 	if redacted {
 		s.logger.Error("Sicherheitsverstoß: vertraulicher Wert im Fehlerprotokoll redigiert",
 			"method", r.Method,
-			"path", r.URL.Path,
+			"path", r.Path,
 			"page", s.relative(file),
 			"channel", "error-log")
 	}
@@ -427,11 +433,43 @@ func (s *Site) relative(file string) string {
 // requestedFragment liefert den Namen eines angeforderten Seitenfragments.
 // Der Name kann als Query-Parameter vbx-fragment oder als Header
 // X-VBX-Fragment übergeben werden.
-func requestedFragment(r *http.Request) string {
-	if value := strings.TrimSpace(r.URL.Query().Get("vbx-fragment")); value != "" {
+func requestedFragment(r *web.Request) string {
+	if value := strings.TrimSpace(r.QueryValue("vbx-fragment")); value != "" {
 		return value
 	}
-	return strings.TrimSpace(r.Header.Get("X-VBX-Fragment"))
+	return strings.TrimSpace(r.Header("X-VBX-Fragment"))
+}
+
+// requestFromHTTP ist der Transportübergang für die bestehende ServeHTTP-API.
+// Das Body-Limit wird hier beim Lesen angewendet und in Handle erneut anhand
+// der tatsächlichen gepufferten Länge geprüft.
+func requestFromHTTP(r *http.Request, maxBody int64) (*web.Request, error) {
+	body, err := readBody(r.Body, maxBody)
+	if err != nil {
+		return nil, err
+	}
+	req := web.NewRequest()
+	req.Method = r.Method
+	req.Path = r.URL.Path
+	req.RawQuery = r.URL.RawQuery
+	req.Headers = r.Header
+	req.Body = body
+	req.RemoteIP = clientIP(r.RemoteAddr)
+	req.Proto = r.Proto
+	req.Host = r.Host
+	req.Secure = r.TLS != nil
+	req.Cookies = web.ParseCookieHeader(r.Header.Get("Cookie"))
+	return req, nil
+}
+
+// errorResponse erstellt eine einheitliche, detailarme Fehlerantwort.
+func errorResponse(status int, message string) *web.Response {
+	resp := web.NewResponse()
+	resp.SetStatus(status)
+	resp.SetHeader("Content-Type", "text/plain; charset=utf-8")
+	resp.SetHeader("X-Content-Type-Options", "nosniff")
+	resp.WriteString(message + "\n")
+	return resp
 }
 
 // writeResponse überträgt die gesammelte Antwort auf die HTTP-Verbindung.

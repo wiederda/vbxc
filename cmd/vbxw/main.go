@@ -24,10 +24,10 @@ import (
 	"syscall"
 	"time"
 
+	"vbxc/cmd/internal/vbxwapp"
 	"vbxc/vbxw"
 	"vbxc/vbxw/configfile"
 	"vbxc/vbxw/service"
-	"vbxc/vbxw/vbxhtml"
 )
 
 // Version wird beim Build per -ldflags "-X main.Version=..." gesetzt.
@@ -162,12 +162,12 @@ func parseArgs(args []string) (cliOptions, error) {
 
 // serve lädt die Konfiguration und startet den Webserver.
 func serve(configPath string) int {
-	cfg, err := loadConfig(configPath)
+	cfg, err := vbxwapp.LoadConfig(configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "vbxw: %v\n", err)
 		return 1
 	}
-	logger, closer, err := serveLogger(cfg)
+	logger, closer, err := vbxwapp.Logger(cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "vbxw: Protokollierung: %v\n", err)
 		return 1
@@ -196,43 +196,6 @@ func serve(configPath string) int {
 	return 0
 }
 
-// loadConfig wählt die Konfigurationsquelle. Im Containerbetrieb gilt
-// ausschließlich die Docker-Konfiguration aus Umgebungsvariablen; eine
-// config.json wird dort nicht eingelesen.
-func loadConfig(configPath string) (*configfile.File, error) {
-	if configfile.InContainer() {
-		return configfile.LoadContainer()
-	}
-	return configfile.Load(configPath)
-}
-
-// serveLogger erzeugt das Protokollziel. Im Containerbetrieb geht die Ausgabe
-// wahlweise auf die Standardausgabe oder die Standardfehlerausgabe, damit sie
-// über "docker compose logs" abrufbar bleibt.
-func serveLogger(cfg *configfile.File) (*slog.Logger, io.Closer, error) {
-	if cfg.Container {
-		return containerLogger(cfg.Level(), cfg.LogTarget)
-	}
-	return service.Logger(cfg.Level())
-}
-
-func containerLogger(level slog.Level, target string) (*slog.Logger, io.Closer, error) {
-	var out io.Writer
-	switch strings.ToLower(strings.TrimSpace(target)) {
-	case "", "stdout":
-		out = os.Stdout
-	case "stderr":
-		out = os.Stderr
-	default:
-		return nil, nil, fmt.Errorf("%s %q ist ungültig (erwartet: stdout oder stderr)", configfile.EnvLogTarget, target)
-	}
-	return slog.New(slog.NewTextHandler(out, &slog.HandlerOptions{Level: level})), nopCloser{}, nil
-}
-
-type nopCloser struct{}
-
-func (nopCloser) Close() error { return nil }
-
 // healthHandler beantwortet den Healthcheck. Der Aufruf durchläuft den
 // vollständigen HTTP-Pfad und belegt damit, dass der Server Anfragen annimmt.
 func healthHandler() http.Handler {
@@ -247,14 +210,9 @@ func healthHandler() http.Handler {
 // startServer baut Seitenverarbeitung und alle konfigurierten HTTP-/HTTPS-
 // Listener auf. Der Health-Endpunkt steht nur im Containerbetrieb bereit.
 func startServer(ctx context.Context, cfg *configfile.File, logger *slog.Logger) error {
-	site, err := vbxhtml.New(cfg.Server.Root, vbxhtml.Options{
-		MaxBodyBytes: cfg.Request.MaxBody,
-		Logger:       logger,
-		SessionTTL:   cfg.SessionTimeout(),
-		RequireCSRF:  cfg.Request.CSRF,
-	})
+	site, err := vbxwapp.NewSite(cfg, logger)
 	if err != nil {
-		return fmt.Errorf("Dokumentenverzeichnis: %w", err)
+		return err
 	}
 
 	listeners := cfg.Listeners()

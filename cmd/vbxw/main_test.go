@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"vbxc/cmd/internal/vbxwapp"
 	"vbxc/vbxw/configfile"
 )
 
@@ -102,7 +103,7 @@ func TestLoadConfigContainerIgnoresConfigFile(t *testing.T) {
 	t.Setenv(configfile.ContainerEnv, "1")
 	t.Setenv(configfile.EnvWebRoot, t.TempDir())
 
-	cfg, err := loadConfig(filepath.Join(t.TempDir(), "fehlt.json"))
+	cfg, err := vbxwapp.LoadConfig(filepath.Join(t.TempDir(), "fehlt.json"))
 	if err != nil {
 		t.Fatalf("loadConfig: %v", err)
 	}
@@ -113,19 +114,19 @@ func TestLoadConfigContainerIgnoresConfigFile(t *testing.T) {
 
 func TestLoadConfigNativeUsesConfigFile(t *testing.T) {
 	clearContainerEnv(t)
-	if _, err := loadConfig(filepath.Join(t.TempDir(), "fehlt.json")); err == nil {
+	if _, err := vbxwapp.LoadConfig(filepath.Join(t.TempDir(), "fehlt.json")); err == nil {
 		t.Fatal("fehlende config.json wurde im nativen Betrieb akzeptiert")
 	}
 }
 
 func TestContainerLoggerTargets(t *testing.T) {
 	for _, target := range []string{"", "stdout", "stderr"} {
-		logger, closer, err := containerLogger(slog.LevelInfo, target)
+		logger, closer, err := vbxwapp.ContainerLogger(slog.LevelInfo, target)
 		if err != nil || logger == nil || closer == nil {
-			t.Errorf("containerLogger(%q) = %v, %v, %v", target, logger, closer, err)
+			t.Errorf("vbxwapp.ContainerLogger(%q) = %v, %v, %v", target, logger, closer, err)
 		}
 	}
-	if _, _, err := containerLogger(slog.LevelInfo, "datei"); err == nil {
+	if _, _, err := vbxwapp.ContainerLogger(slog.LevelInfo, "datei"); err == nil {
 		t.Error("unbekanntes Log-Ziel wurde akzeptiert")
 	}
 }

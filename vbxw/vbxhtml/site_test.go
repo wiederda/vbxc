@@ -193,6 +193,30 @@ func TestCookieIsSet(t *testing.T) {
 	}
 }
 
+func TestHTTPSRequestMarksSessionCookieSecure(t *testing.T) {
+	site := newSite(t, map[string]string{
+		"index.html": `<vbx>web.SessionSet("test", "wert")</vbx>`,
+	})
+	req := httptest.NewRequest(http.MethodGet, "https://example.test/", nil)
+	if req.TLS == nil {
+		t.Fatal("HTTPS-Testanfrage besitzt keine TLS-Kennzeichnung")
+	}
+	rec := httptest.NewRecorder()
+	site.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("Status = %d, Body: %s", rec.Code, rec.Body.String())
+	}
+	for _, cookie := range rec.Result().Cookies() {
+		if cookie.Name == "VBXSID" {
+			if !cookie.Secure {
+				t.Error("Session-Cookie einer HTTPS-Anfrage ist nicht Secure")
+			}
+			return
+		}
+	}
+	t.Fatal("Session-Cookie fehlt")
+}
+
 func TestRedirectFromPage(t *testing.T) {
 	site := newSite(t, map[string]string{
 		"index.html": `<vbx>web.Redirect("/ziel", 303)</vbx>`,
@@ -540,5 +564,23 @@ func TestBodyLimit(t *testing.T) {
 	rec := request(t, site, http.MethodPost, "/", strings.NewReader("zu groß"))
 	if rec.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("Status = %d, erwartet 413", rec.Code)
+	}
+}
+
+type failingBodyReader struct{}
+
+func (failingBodyReader) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestUnreadableHTTPBodyReturnsBadRequest(t *testing.T) {
+	site := newSite(t, map[string]string{"index.html": "ok"})
+	req := httptest.NewRequest(http.MethodPost, "/", nil)
+	req.Body = io.NopCloser(failingBodyReader{})
+	rec := httptest.NewRecorder()
+	site.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("Status = %d, erwartet 400", rec.Code)
+	}
+	if strings.Contains(rec.Body.String(), "UnexpectedEOF") {
+		t.Errorf("Fehlerdetails wurden ausgegeben: %q", rec.Body.String())
 	}
 }
