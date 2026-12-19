@@ -202,7 +202,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 	// Erfolgreiche Start- und Beendigungsmeldungen gehören nicht in das
 	// Windows-Anwendungsprotokoll; der SCM dokumentiert den Lebenszyklus im
 	// Systemprotokoll. Für die Diagnose stehen sie im Datei-Log.
-	r.log.Infof("Dienst '%s' wurde erfolgreich gestartet.", r.serviceName())
+	r.log.Lifecyclef("Dienst '%s' wurde erfolgreich gestartet.", r.serviceName())
 	return nil
 }
 
@@ -441,7 +441,11 @@ func (r *Runtime) Shutdown(ctx context.Context, reason string) error {
 		timeout = time.Second
 	}
 	deadline := time.Now().Add(timeout)
-	r.log.Infof("Beendigung eingeleitet (%s, Timeout %s)", reason, timeout)
+	if reason == ReasonShutdown {
+		r.log.Lifecyclef("System-Shutdown für Dienst '%s' eingeleitet (Timeout %s).", r.serviceName(), timeout)
+	} else {
+		r.log.Lifecyclef("Beendigung eingeleitet (%s, Timeout %s)", reason, timeout)
+	}
 
 	// 1./2./3. API kontrolliert beenden; keine neuen HTTP-Anfragen mehr.
 	if err := r.stopAPI(time.Until(deadline)); err != nil {
@@ -486,9 +490,10 @@ func (r *Runtime) Shutdown(ctx context.Context, reason string) error {
 	if firstErr != nil {
 		// Fehler beim Beenden gehören ins Anwendungsprotokoll; die
 		// Einzelheiten stehen bereits im Datei-Log.
+		r.log.Lifecyclef("Beendigung von Dienst '%s' (%s) mit Fehlern abgeschlossen: %v", r.serviceName(), reason, firstErr)
 		r.log.EventServiceStopFailed(firstErr)
 	} else {
-		r.log.Infof("Dienst '%s' wurde beendet (%s).", r.serviceName(), reason)
+		r.log.Lifecyclef("Dienst '%s' wurde beendet (%s).", r.serviceName(), reason)
 	}
 	return firstErr
 }

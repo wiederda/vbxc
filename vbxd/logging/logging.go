@@ -258,6 +258,24 @@ func (l *Logger) writeLocked(level host.Level, msg string) {
 	if level < l.level || l.file == nil {
 		return
 	}
+	l.writeFileLocked(level, msg)
+}
+
+// Lifecyclef schreibt Dienstereignisse unabhängig vom eingestellten Log-Level
+// in die Datei. Die Meldungen bleiben auf Informationsstufe.
+func (l *Logger) Lifecyclef(format string, args ...any) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.closed || l.file == nil {
+		return
+	}
+	l.writeFileLocked(host.LevelInfo, fmt.Sprintf(format, args...))
+}
+
+func (l *Logger) writeFileLocked(level host.Level, msg string) {
 	line := fmt.Sprintf("%s [%s] %s\n", time.Now().Format(time.RFC3339), level, msg)
 	if _, err := l.file.Write([]byte(line)); err != nil {
 		l.reportRotationErrorLocked(err)
