@@ -17,6 +17,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -34,6 +35,8 @@ const (
 	defaultMaxBody        = 1048576
 	defaultShutdown       = 10 * time.Second
 	defaultLogLevel       = "info"
+
+	defaultFastCGISocketMode = "0600"
 )
 
 // File ist der vollständige Inhalt der config.json.
@@ -43,6 +46,7 @@ type File struct {
 	Request  RequestConfig  `json:"request"`
 	Shutdown ShutdownConfig `json:"shutdown"`
 	Logging  LoggingConfig  `json:"logging"`
+	FastCGI  FastCGIConfig  `json:"fastcgi"`
 
 	// Path ist der absolute Pfad der geladenen Datei.
 	Path string `json:"-"`
@@ -59,6 +63,17 @@ type File struct {
 
 	sessionTimeout  time.Duration
 	shutdownTimeout time.Duration
+
+	// fastcgiConfigured zeigt an, ob die Konfigurationsdatei einen Bereich
+	// "fastcgi" enthielt. vbxw-fcgi nutzt das, um bei alten Konfigurationen
+	// ohne diesen Bereich weiterhin stdin zu übernehmen.
+	fastcgiConfigured bool
+}
+
+// FastCGIConfigured meldet, ob der FastCGI-Endpunkt ausdrücklich konfiguriert
+// wurde. Im Containerbetrieb gilt er immer als konfiguriert.
+func (f *File) FastCGIConfigured() bool {
+	return f.fastcgiConfigured
 }
 
 // ServerConfig beschreibt Dokumentenverzeichnis, Bind-Adresse und TLS.
@@ -101,6 +116,59 @@ type LoggingConfig struct {
 	Level string `json:"level"`
 }
 
+// FastCGIConfig beschreibt den FastCGI-Endpunkt. Sicherheitsstandard ist ein
+// Unix-Domain-Socket bzw. auf Windows ein TCP-Listener ausschließlich an
+// Loopback. Eine öffentliche Bind-Adresse ist nicht zulässig.
+type FastCGIConfig struct {
+	// Network ist "unix", "tcp" oder "inherit". "inherit" übernimmt einen
+	// bereits geöffneten Listener von stdin (z. B. Apache fcgistarter).
+	Network string `json:"network"`
+
+	// Address ist bei "unix" der Socket-Pfad (relativ zur config.json),
+	// bei "tcp" host:port mit Loopback-Adresse und bei "inherit" leer.
+	Address string `json:"address"`
+
+	// SocketMode legt die Dateirechte eines selbst angelegten Unix-Sockets
+	// als Oktalwert fest (Standard 0600). Zugriff für andere Benutzer ("o")
+	// und Ausführungsrechte sind nicht zulässig.
+	SocketMode string `json:"socket_mode"`
+}
+
+// defaultFastCGI liefert den sicheren Standard-Endpunkt der jeweiligen
+// Plattform. Auf Unix-Systemen ist das ein Unix-Socket im Verzeichnis der
+// Konfiguration, auf Windows ein TCP-Listener nur an Loopback.
+func defaultFastCGI() FastCGIConfig {
+	if runtime.GOOS == "windows" {
+		return defaultFastCGIFor("tcp")
+	}
+	return defaultFastCGIFor("unix")
+}
+
+// defaultFastCGIFor liefert die Standardadresse für ein Netzwerk. Damit
+// funktioniert eine Konfiguration, die nur fastcgi.network angibt, ohne dass
+// eine Adresse des anderen Netzwerks übernommen wird.
+func defaultFastCGIFor(network string) FastCGIConfig {
+	switch strings.ToLower(strings.TrimSpace(network)) {
+	case "tcp":
+		return FastCGIConfig{
+			Network:    "tcp",
+			Address:    "127.0.0.1:9000",
+			SocketMode: defaultFastCGISocketMode,
+		}
+	case "inherit":
+		return FastCGIConfig{
+			Network:    "inherit",
+			SocketMode: defaultFastCGISocketMode,
+		}
+	default:
+		return FastCGIConfig{
+			Network:    "unix",
+			Address:    "vbxw-fcgi.sock",
+			SocketMode: defaultFastCGISocketMode,
+		}
+	}
+}
+
 // Default liefert die Standardwerte der Konfiguration.
 func Default() File {
 	return File{
@@ -113,6 +181,7 @@ func Default() File {
 		Request:  RequestConfig{MaxBody: defaultMaxBody, CSRF: true},
 		Shutdown: ShutdownConfig{Timeout: defaultShutdown.String()},
 		Logging:  LoggingConfig{Level: defaultLogLevel},
+		FastCGI:  defaultFastCGI(),
 	}
 }
 
@@ -143,6 +212,10 @@ func Load(path string) (*File, error) {
 		return nil, fmt.Errorf("Konfiguration %s: %w", path, err)
 	}
 
+	// Ergänzt eine nur teilweise angegebene fastcgi-Sektion um die zum
+	// gewählten Netzwerk passende Standardadresse.
+	cfg.applyFastCGIProbe(data)
+
 	cfg.Path = absolute
 	cfg.BaseDir = filepath.Dir(absolute)
 	cfg.resolvePaths()
@@ -150,6 +223,47 @@ func Load(path string) (*File, error) {
 		return nil, fmt.Errorf("Konfiguration %s: %w", path, err)
 	}
 	return &cfg, nil
+}
+
+// applyFastCGIProbe erkennt, welche fastcgi-Felder die Datei tatsächlich
+// enthält, und wendet für nicht angegebene Felder netzwerkabhängige
+// Standardwerte an. Ohne diesen Schritt würde z. B. fastcgi.network "tcp" auf
+// Linux die Unix-Standardadresse erben.
+func (f *File) applyFastCGIProbe(data []byte) {
+	var probe struct {
+		FastCGI map[string]json.RawMessage `json:"fastcgi"`
+	}
+	if err := json.Unmarshal(data, &probe); err != nil {
+		return
+	}
+	if probe.FastCGI == nil {
+		return
+	}
+	f.fastcgiConfigured = true
+	_, networkSet := probe.FastCGI["network"]
+	_, addressSet := probe.FastCGI["address"]
+	network := strings.ToLower(strings.TrimSpace(f.FastCGI.Network))
+	if network != "unix" && network != "tcp" && network != "inherit" {
+		// Ungültige Netzwerke bleiben unverändert, damit Validate sie ablehnt.
+		return
+	}
+	defaults := defaultFastCGIFor(network)
+	if !networkSet && !addressSet {
+		f.FastCGI = defaults
+		return
+	}
+	if networkSet {
+		f.FastCGI.Network = defaults.Network
+		if !addressSet {
+			f.FastCGI.Address = defaults.Address
+		}
+	}
+	if !addressSet && defaults.Network == "inherit" {
+		f.FastCGI.Address = ""
+	}
+	if strings.TrimSpace(f.FastCGI.SocketMode) == "" {
+		f.FastCGI.SocketMode = defaultFastCGISocketMode
+	}
 }
 
 // resolvePaths macht relative Pfade relativ zur Konfigurationsdatei absolut.
@@ -162,6 +276,9 @@ func (f *File) resolvePaths() {
 	}
 	if f.Server.TLS.Key != "" {
 		f.Server.TLS.Key = resolvePath(f.BaseDir, f.Server.TLS.Key)
+	}
+	if f.BaseDir != "" && strings.EqualFold(strings.TrimSpace(f.FastCGI.Network), "unix") && f.FastCGI.Address != "" {
+		f.FastCGI.Address = resolvePath(f.BaseDir, f.FastCGI.Address)
 	}
 }
 
@@ -213,6 +330,86 @@ func (f *File) Validate() error {
 	}
 	if _, err := ParseLevel(f.Logging.Level); err != nil {
 		return err
+	}
+	if err := f.validateFastCGI(); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (f *File) validateFastCGI() error {
+	network := strings.ToLower(strings.TrimSpace(f.FastCGI.Network))
+	switch network {
+	case "unix", "tcp", "inherit":
+	default:
+		return fmt.Errorf("fastcgi.network %q ist ungültig (erwartet: unix, tcp oder inherit)", f.FastCGI.Network)
+	}
+	f.FastCGI.Network = network
+	switch network {
+	case "inherit":
+		if strings.TrimSpace(f.FastCGI.Address) != "" {
+			return errors.New("fastcgi.address muss bei fastcgi.network \"inherit\" leer sein")
+		}
+	case "unix":
+		if strings.TrimSpace(f.FastCGI.Address) == "" {
+			return errors.New("fastcgi.address fehlt")
+		}
+		if _, err := parseSocketMode(f.FastCGI.SocketMode); err != nil {
+			return err
+		}
+	case "tcp":
+		if err := validateFastCGITCPAddress(f.FastCGI.Address); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func parseSocketMode(value string) (os.FileMode, error) {
+	raw := strings.TrimSpace(value)
+	if raw == "" {
+		raw = defaultFastCGISocketMode
+	}
+	parsed, err := strconv.ParseUint(raw, 8, 32)
+	if err != nil || parsed > 0o777 {
+		return 0, fmt.Errorf("fastcgi.socket_mode %q ist kein gültiger Oktalwert (z. B. 0600)", value)
+	}
+	mode := os.FileMode(parsed)
+	if mode&0o600 != 0o600 {
+		return 0, fmt.Errorf("fastcgi.socket_mode %q muss dem Eigentümer Lesen und Schreiben erlauben", value)
+	}
+	if mode&0o111 != 0 {
+		return 0, fmt.Errorf("fastcgi.socket_mode %q darf keine Ausführungsrechte enthalten", value)
+	}
+	if mode&0o007 != 0 {
+		return 0, fmt.Errorf("fastcgi.socket_mode %q darf keinen Zugriff für andere Benutzer erlauben", value)
+	}
+	return mode, nil
+}
+
+// FastCGISocketPerm liefert die Dateirechte für einen selbst angelegten
+// Unix-Socket. Ungültige Werte sind bereits in Validate abgelehnt worden;
+// andernfalls gilt der sichere Standardwert 0600.
+func (f *File) FastCGISocketPerm() os.FileMode {
+	mode, err := parseSocketMode(f.FastCGI.SocketMode)
+	if err != nil {
+		return 0o600
+	}
+	return mode
+}
+
+func validateFastCGITCPAddress(address string) error {
+	host, portText, err := net.SplitHostPort(strings.TrimSpace(address))
+	if err != nil {
+		return fmt.Errorf("fastcgi.address %q: %w", address, err)
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || !ip.IsLoopback() {
+		return fmt.Errorf("fastcgi.address %q muss an eine Loopback-Adresse binden (127.0.0.0/8 oder ::1)", address)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil || port < 1 || port > 65535 {
+		return fmt.Errorf("fastcgi.address %q hat keine gültige Portnummer (1 bis 65535)", address)
 	}
 	return nil
 }
@@ -275,11 +472,11 @@ func ParseLevel(value string) (slog.Level, error) {
 	case "error":
 		return slog.LevelError, nil
 	default:
-		return 0, fmt.Errorf("logging.level %q ist ungültig (erwartet: debug, info, warning, error)", value)
+		return 0, fmt.Errorf("logging.level %q ist ung├╝ltig (erwartet: debug, info, warning, error)", value)
 	}
 }
 
-// EffectivePort liefert den tatsächlichen Port. Bei 0 entscheidet TLS.
+// EffectivePort liefert den tats├ñchlichen Port. Bei 0 entscheidet TLS.
 func (f *File) EffectivePort() int {
 	if f.Server.Port != 0 {
 		return f.Server.Port
@@ -311,7 +508,7 @@ func (f *File) SessionTimeout() time.Duration {
 	return f.sessionTimeout
 }
 
-// ShutdownTimeout liefert die Frist für das geordnete Beenden.
+// ShutdownTimeout liefert die Frist f├╝r das geordnete Beenden.
 func (f *File) ShutdownTimeout() time.Duration {
 	if f.shutdownTimeout <= 0 {
 		return defaultShutdown
@@ -319,7 +516,7 @@ func (f *File) ShutdownTimeout() time.Duration {
 	return f.shutdownTimeout
 }
 
-// Level liefert die konfigurierte Protokollierungsstufe. Ein ungültiger Wert
+// Level liefert die konfigurierte Protokollierungsstufe. Ein ung├╝ltiger Wert
 // ist bereits in Validate abgelehnt worden; hier gilt dann info.
 func (f *File) Level() slog.Level {
 	level, err := ParseLevel(f.Logging.Level)

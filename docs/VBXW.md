@@ -28,13 +28,16 @@ Start oder Beenden des Servers. Anwendungsseitige Lebenszyklusprozeduren wie
 | Pfad | Aufgabe |
 |---|---|
 | `vbxw` | Serverkern: HTTP/HTTPS, Start und Beenden, Routing, statische Dateien, Fehler, Middleware |
+| `vbxw/fastcgi` | FastCGI-Transport: `net/http/fcgi` (`FCGI_RESPONDER`), Listener für Unix-Socket/TCP/`inherit` und kontrollierter Shutdown |
 | `vbxw/configfile` | `config.json`: Standardwerte, Pfadauflösung und vollständige Prüfung |
 | `vbxw/service` | Dienstverwaltung: Windows SCM, systemd, launchd und Protokollziel |
 | `vbxw/vbxhtml` | Seitenverarbeitung: `<vbx>`-Blöcke erkennen, übersetzen, je Anfrage ausführen |
 | `vbxw/internal/files` | sichere Abbildung von URL-Pfaden auf Dateien |
 | `vbxw/web` | serverneutrale Anfrage-, Antwort-, Cookie- und Session-Typen |
 | `vbxw/namespaces/web` | VBX-Modul `web` (Funktionen für VBX-Code) |
-| `cmd/vbxw` | Kommandozeile und Zusammenbau von Server und Seitenverarbeitung |
+| `cmd/vbxw` | Kommandozeile und Zusammenbau von Server und Seitenverarbeitung (Standalone und `-mode fastcgi`) |
+| `cmd/vbxw-fcgi` | eigenständiges FastCGI-Startprogramm auf derselben gemeinsamen Startlogik |
+| `cmd/internal/vbxwapp` | gemeinsame Startlogik für Konfiguration, Logging, Site und FastCGI-Transport |
 | `md/web.md` | Referenz der `web.*`-Funktionen |
 
 Der Serverkern `vbxw` kennt weder die VM noch `stdlib`. Die VBX-Anbindung
@@ -323,6 +326,9 @@ Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
 | `request` | `csrf` | Zentrale CSRF-Prüfung für `POST`, `PUT`, `PATCH` und `DELETE`; Standard `true` |
 | `shutdown` | `timeout` | Frist für geordnetes Beenden |
 | `logging` | `level` | `debug`, `info`, `warning` oder `error` |
+| `fastcgi` | `network` | FastCGI-Endpunkt: `unix`, `tcp` oder `inherit`; optional, nur im FastCGI-Betrieb verwendet |
+| `fastcgi` | `address` | Unix-Socket-Pfad (relativ zur `config.json` möglich) oder Loopback-`host:port`; bei `inherit` leer |
+| `fastcgi` | `socket_mode` | Dateirechte selbst angelegter Unix-Sockets, z. B. `0600` oder `0660`; Standard `0600` |
 
 ### 4.3 Standardwerte und Pfade
 
@@ -339,9 +345,14 @@ Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
 - `server.tls.pqc` fehlt: Das TLS-Verhalten bleibt unverändert; es gelten die
   Standardwerte der verwendeten Go-Version. Ab Go 1.24 enthält der Standard
   bereits den hybriden Schlüsselaustausch `X25519MLKEM768`.
-- Relative Pfade (`server.root`, `server.tls.cert`, `server.tls.key`) beziehen
-  sich auf das Verzeichnis der Konfigurationsdatei. Damit startet ein Dienst
-  unabhängig vom Arbeitsverzeichnis.
+- Relative Pfade (`server.root`, `server.tls.cert`, `server.tls.key` und bei
+  `fastcgi.network: "unix"` auch `fastcgi.address`) beziehen sich auf das
+  Verzeichnis der Konfigurationsdatei. Damit startet ein Dienst unabhängig vom
+  Arbeitsverzeichnis.
+- FastCGI-Endpunkt: Ohne eigenen Bereich gilt auf Linux/macOS `unix` mit
+  `vbxw-fcgi.sock` (relativ zur `config.json`), auf Windows `tcp` mit
+  `127.0.0.1:9000`. `fastcgi.socket_mode` ist standardmäßig `0600`. Ein
+  vorhandener Standalone-Betrieb ignoriert den optionalen `fastcgi`-Bereich.
 - Für lokale Entwicklung kann `server.address` auf `127.0.0.1` gesetzt werden.
 - Die Datei wird beim Start vollständig eingelesen und geprüft. Unbekannte
   Felder, ungültige Werte, fehlende Verzeichnisse und fehlerhafte TLS-Dateien
@@ -414,25 +425,36 @@ klassischen Rückfallverfahren.
 
 | Aufruf | Funktion |
 |---|---|
-| `vbxw` | Server mit `config.json` starten |
+| `vbxw` | Server im Standalone-Betrieb mit `config.json` starten |
+| `vbxw -mode fastcgi` | FastCGI-Responder mit dem `fastcgi`-Bereich der Konfiguration starten |
 | `vbxw -h` | Hilfe anzeigen |
 | `vbxw -version` | Version anzeigen |
 | `vbxw -config <datei>` | Alternative Konfigurationsdatei verwenden |
-| `vbxw install` | Betriebssystemdienst installieren |
+| `vbxw install` | Betriebssystemdienst installieren (Standard: Standalone; mit `-mode fastcgi` als FastCGI-Responder) |
 | `vbxw uninstall` | Betriebssystemdienst entfernen |
 | `vbxw start` | Dienst starten |
 | `vbxw stop` | Dienst stoppen |
 | `vbxw status` | Dienststatus anzeigen |
+| `vbxw-fcgi [-config <datei>]` | eigenständiges FastCGI-Startprogramm (unter Windows ohne Dienstintegration) |
+| `vbxw-fcgi -version` | Version von `vbxw-fcgi` anzeigen |
 
 Beispiel:
 
 ```bash
 vbxw -config /etc/vbxw/config.json
+vbxw -config /etc/vbxw/config.json -mode fastcgi
+vbxw install -config /etc/vbxw/config.json -mode fastcgi
+vbxw-fcgi -config /etc/vbxw/config.json
 ```
 
-Ohne Befehl wird der Server gestartet. Fehlt die Standarddatei `config.json`,
-bricht `vbxw` mit einer Meldung ab. Die Dienstbefehle hinterlegen bei der
-Installation den vollständigen Pfad der Konfigurationsdatei dauerhaft.
+Ohne Befehl wird der Server gestartet; ohne `-mode` bleibt es beim bisherigen
+Standalone-Betrieb. Fehlt die Standarddatei `config.json`, bricht `vbxw` mit
+einer Meldung ab. Die Dienstbefehle hinterlegen bei der Installation den
+vollständigen Pfad der Konfigurationsdatei dauerhaft. `vbxw install` richtet
+ohne `-mode` den Standalone-Start ein und mit `-mode fastcgi` den
+FastCGI-Responder (`<vbxw> -config <datei> -mode fastcgi`); `-mode` ist nur
+beim Serverstart und bei `install` zulässig. Beispiele für FastCGI-Dienste und
+systemd-Socket-Aktivierung stehen in [VBXW-FastCGI.md](VBXW-FastCGI.md).
 
 ### 4.6 Containerbetrieb
 
@@ -453,6 +475,9 @@ wirkungslos.
 | `VBXW_TLS_PQC` | – | hybrider PQC-Schlüsselaustausch (`true`/`false`); fehlt: Go-Standard |
 | `VBXW_LOG_LEVEL` | `info` | `debug`, `info`, `warning` oder `error` |
 | `VBXW_LOG_TARGET` | `stdout` | `stdout` oder `stderr` |
+| `VBXW_FASTCGI_NETWORK` | `unix` | `unix`, `tcp` oder `inherit` |
+| `VBXW_FASTCGI_ADDRESS` | `/var/lib/vbxw/fastcgi.sock` | Socket-Pfad oder Loopback-Adresse; bei `tcp` Standard `127.0.0.1:9000`, bei `inherit` leer |
+| `VBXW_FASTCGI_SOCKET_MODE` | `0600` | Rechte eines selbst angelegten Unix-Sockets (z. B. `0660`) |
 
 - Bei aktiviertem TLS sind Zertifikat und Schlüssel Pflicht und werden wie im
   nativen Betrieb geprüft. Ohne TLS werden beide Variablen ignoriert, damit
@@ -468,6 +493,226 @@ wirkungslos.
 - Session-Laufzeit, Request-Grenzen und CSRF verwenden im Container die
   Standardwerte; dafür gibt es keine `config.json`.
 - `GET /healthz` antwortet im Containerbetrieb mit `200` und `ok`.
+- Das Image enthält `vbxw` und `vbxw-fcgi`. Der Standard-Entrypoint bleibt der
+  Standalone-Server `vbxw`. Für FastCGI wird der Start ausdrücklich umgestellt,
+  z. B. mit `command: ["/usr/local/bin/vbxw", "-mode", "fastcgi"]` oder
+  `entrypoint: ["/usr/local/bin/vbxw-fcgi"]`; `-config` bleibt im
+  Containerbetrieb wirkungslos.
+- Ein FastCGI-Port wird **nicht** über `ports:` veröffentlicht und nicht an
+  eine externe Adresse gebunden. Der Standard-Socket liegt im beschreibbaren
+  Volume `/var/lib/vbxw`. Für einen getrennten nginx-Container wird ein
+  gemeinsames Socket-Volume (z. B. auf `/run/vbxw`) eingebunden,
+  `VBXW_FASTCGI_ADDRESS=/run/vbxw/fastcgi.sock` gesetzt und der Zugriff über
+  passende `uid`/`gid` sowie `VBXW_FASTCGI_SOCKET_MODE=0660` geregelt.
+
+### 4.7 FastCGI-Betrieb
+
+FastCGI ist ein zusätzlicher Betriebsmodus für den Betrieb hinter Apache oder
+nginx. Der Standalone-Betrieb bleibt unverändert. Beide Wege verwenden
+denselben Core: `vbxw/vbxhtml` übersetzt die Anfrage und ruft ausschließlich
+`Site.Handle` mit `web.Request`/`web.Response` auf. FastCGI-spezifische Logik
+liegt nur im Transportübergang. Die vollständigen Sicherheits- und
+Betriebsentscheidungen stehen in
+[VBXW-FastCGI.md](VBXW-FastCGI.md).
+
+#### Architektur und Start
+
+- `vbxw -mode fastcgi -config <datei>` oder `vbxw-fcgi -config <datei>` startet
+  einen FastCGI-Responder auf Basis von Go `net/http/fcgi` (`FCGI_RESPONDER`).
+- Der Transport übersetzt FastCGI-Parameter und Body in einen
+  `http.Request`; `Site.ServeHTTP` delegiert dynamische Seiten unverändert an
+  `Site.Handle`.
+- `vbxw.Recover` und `vbxw.LogRequests` umschließen auch den FastCGI-Handler.
+  Paniken werden mit Aufrufstapel protokolliert und als `500` beantwortet; das
+  Zugriffsprotokoll maskiert vertrauliche Query-Parameter wie im
+  Standalone-Betrieb.
+- Die VBX-Ausführung bleibt über `serveMu` serialisiert. Parallele
+  FastCGI-Verbindungen und Multiplexing führen nicht zu paralleler
+  VM-Ausführung.
+- `vbxw-fcgi` übernimmt bei einer nativen Konfiguration ohne
+  `fastcgi`-Bereich weiterhin einen von `stdin` übergebenen Listener
+  (`inherit`), um bestehende Startskripte nicht zu brechen. Ein vorhandener
+  `fastcgi`-Bereich hat Vorrang; im Containerbetrieb gilt die
+  Umgebungskonfiguration.
+
+Beispiel für einen FastCGI-Endpunkt in `config.json`:
+
+```json
+{
+  "server": {
+    "root": "/var/www/vbxw",
+    "tls": { "enabled": false }
+  },
+  "fastcgi": {
+    "network": "unix",
+    "address": "/run/vbxw/fastcgi.sock",
+    "socket_mode": "0600"
+  },
+  "shutdown": {
+    "timeout": "10s"
+  }
+}
+```
+
+Die übrigen Einstellungen (`request.max_body`, `request.csrf`,
+`session.timeout`, `logging.level`) gelten unverändert wie im
+Standalone-Betrieb. Der `server`-Listener wird im FastCGI-Modus nicht geöffnet.
+
+#### HTTPS-Vertrauensregel
+
+`web.Request.Secure` und damit `web.Context.Secure`, das `Secure`-Flag von
+Session-Cookies (`VBXSID`) sowie die TLS-Kennzeichnung im Protokoll sind im
+FastCGI-Betrieb nur dann `true`, wenn der vorgeschaltete Webserver den
+FastCGI-Parameter exakt auf `HTTPS=on`, `HTTPS=ON` oder `HTTPS=1` setzt.
+
+- Clientseitig manipulierbare Header wie `X-Forwarded-Proto`, `X-Forwarded-SSL`,
+  `Forwarded`, `HTTPS` (als HTTP-Header `HTTP_HTTPS`) oder `REQUEST_SCHEME`
+  werden nicht als HTTPS-Nachweis verwendet.
+- Apache (ab 2.4.26) setzt im TLS-VirtualHost
+  `ProxyFCGISetEnvIf true HTTPS "on"` und im Klartext-VirtualHost
+  `ProxyFCGISetEnvIf true !HTTPS`.
+- nginx setzt ausschließlich `fastcgi_param HTTPS $https if_not_empty;`; bei
+  HTTP wird der Parameter damit weggelassen.
+- Ein falsch konfigurierter Webserver, der `HTTPS=on` auch über HTTP sendet,
+  verursacht `Secure`-Cookies über HTTP. Die Beispiele in
+  [VBXW-FastCGI.md](VBXW-FastCGI.md) schließen das aus.
+
+#### Parameterzuordnung und Fehler
+
+Die Übersetzung erfolgt über Go `net/http/fcgi` und
+`net/http/cgi.RequestFromMap`; die vollständige Zuordnungstabelle steht in
+[VBXW-FastCGI.md](VBXW-FastCGI.md). Die wichtigsten Regeln:
+
+- `REQUEST_METHOD` und ein gültiger `SERVER_PROTOCOL` sind Pflicht; fehlende
+  oder ungültige Angaben führen zu `500`, der Prozess bleibt für weitere
+  Anfragen nutzbar.
+- `REQUEST_URI` hat Vorrang vor `SCRIPT_NAME`/`PATH_INFO`/`QUERY_STRING`;
+  letztere dienen nur als Fallback, wenn `REQUEST_URI` fehlt oder leer ist.
+- `HTTP_HOST` wird zu `Host`; `REMOTE_ADDR`/`REMOTE_PORT` werden zu
+  `RemoteIP`/`RemoteAddr`; `HTTP_*` wird zu Headern (Unterstriche zu
+  Bindestrichen); `CONTENT_TYPE` und `CONTENT_LENGTH` werden übernommen.
+- `SCRIPT_FILENAME`, `SERVER_NAME` und `SERVER_PORT` werden nicht in
+  `web.Request` übernommen. VBXW löst Dateien selbst anhand von `server.root`
+  und `Path` auf.
+- Der Body wird über `FCGI_STDIN` gelesen und bereits beim Lesen durch
+  `request.max_body` begrenzt; eine Überschreitung ergibt `413`.
+- FastCGI-Parameter werden in einer Map gespeichert; bei doppelt gesendeten
+  Schlüsseln gewinnt der zuletzt gelesene Wert. Webserver sollten jeden
+  Schlüssel genau einmal senden.
+
+#### Endpunktschutz
+
+FastCGI Version 1 bietet keine native Authentifizierung und keine
+Transportverschlüsselung. Der Endpunkt ist deshalb ausschließlich lokal zu
+halten:
+
+- **Unix Domain Socket ist der bevorzugte Betriebsweg.** Der Socket liegt
+  außerhalb des Dokumentenverzeichnisses und wird mit `socket_mode` angelegt;
+  Standard `0600` erlaubt nur dem VBXW-Benutzer Zugriff. Für Webserver unter
+  anderem Benutzer ist eine gemeinsame Gruppe mit `0660` oder eine passende ACL
+  vorgesehen.
+- **TCP ist nur an Loopback zulässig** (`127.0.0.0/8` oder `::1`). Hostnamen
+  wie `localhost` werden nicht akzeptiert. `0.0.0.0`, `::` und LAN-Adressen
+  werden bei der Konfigurationsprüfung abgelehnt.
+- **`inherit`** übernimmt einen bereits geöffneten Listener von `stdin`, etwa
+  durch systemd-Socket-Aktivierung oder Apache `fcgistarter`. In diesem Fall
+  legt der übergebende Dienst die Rechte fest.
+- Eine belegte Adresse führt zu einem Startfehler. Ein vorhandener Socket wird
+  nur entfernt, wenn er tatsächlich ein Socket ist und keine Verbindung
+  annimmt; andere Dateien werden nicht gelöscht. Ein selbst angelegter
+  Unix-Socket wird beim Beenden entfernt.
+
+Linux: Empfohlen ist ein eigener Benutzer `vbxw`, ein Socket unter
+`/run/vbxw/` und entweder eine gemeinsame Gruppe mit `socket_mode: "0660"`
+oder systemd-Socket-Aktivierung. Ein vollständiges Beispiel für
+`.socket`/`.service` steht in [VBXW-FastCGI.md](VBXW-FastCGI.md).
+
+Windows: Standard ist `tcp` mit `127.0.0.1:9000` oder `[::1]:9000`. Der Port
+wird nicht in der Windows-Firewall freigegeben und nicht nach außen
+veröffentlicht. Unix-Sockets unter Windows sind nur mit ausdrücklich geprüfter
+Webserver- und ACL-Unterstützung zu verwenden. `vbxw install -mode fastcgi`
+registriert den FastCGI-Dienst direkt (Dienstkommandozeile
+`vbxw -config <datei> -mode fastcgi`); alternativ kann die Dienstkommandozeile
+mit `sc.exe create` gesetzt werden (siehe [VBXW-FastCGI.md](VBXW-FastCGI.md)).
+`vbxw-fcgi` ist unter Windows nicht dienstfähig, sondern für den
+Vordergrund-/Vorschaltbetrieb gedacht.
+
+Docker: Das Image enthält `vbxw` und `vbxw-fcgi`; der Standard-Entrypoint
+bleibt der Standalone-Server. Für FastCGI wird der Start ausdrücklich
+umgestellt (`command: ["/usr/local/bin/vbxw", "-mode", "fastcgi"]` oder
+`entrypoint: ["/usr/local/bin/vbxw-fcgi"]`). Ein FastCGI-Port wird niemals
+über `ports:` veröffentlicht. Bevorzugt ist ein gemeinsames Socket-Volume mit
+einem getrennten nginx-Container; alternativ kann nginx im selben
+Container-/Pod-Netzwerk über `127.0.0.1:9000` zugreifen. Getrennte
+Compose-Container erreichen sich nicht über Loopback.
+
+#### Apache- und nginx-Beispiele
+
+Die vollständigen, sicheren VirtualHost- bzw. Server-Beispiele stehen in
+[VBXW-FastCGI.md](VBXW-FastCGI.md#5-sichere-konfigurationsbeispiele). Die
+Kernstücke:
+
+Apache (2.4.26 oder neuer, Module `mod_ssl`, `mod_proxy`, `mod_proxy_fcgi`):
+
+```apache
+# Nur im TLS-VirtualHost:
+ProxyFCGISetEnvIf true HTTPS "on"
+# Nur im Klartext-VirtualHost:
+ProxyFCGISetEnvIf true !HTTPS
+
+<FilesMatch "(?i)\.html?$">
+    SetHandler "proxy:unix:/run/vbxw/fastcgi.sock|fcgi://localhost/"
+</FilesMatch>
+```
+
+nginx:
+
+```nginx
+location ~* \.(html|htm)$ {
+    include fastcgi_params;
+    fastcgi_param SCRIPT_FILENAME $document_root$fastcgi_script_name;
+    fastcgi_param HTTPS $https if_not_empty;
+    fastcgi_pass unix:/run/vbxw/fastcgi.sock;
+}
+```
+
+In beiden Fällen liefert der Webserver statische Dateien direkt aus und leitet
+nur dynamische `.html`/`.htm`-Anfragen an VBXW weiter. Der Socket-Pfad muss zur
+`config.json` und den Benutzer-/Gruppenrechten passen. Die TCP-Variante lautet
+`proxy:fcgi://127.0.0.1:9000/` (Apache) bzw. `fastcgi_pass 127.0.0.1:9000;`
+(nginx) und ist nur an Loopback zulässig.
+
+#### Shutdown
+
+Beim Beenden (`SIGINT`, `SIGTERM`, Windows-Dienst-Stopp oder Abbruch des
+Kontexts) gilt:
+
+1. Der Listener wird geschlossen; es werden keine neuen Verbindungen mehr
+   angenommen. Neue Anfragen auf bereits bestehenden Verbindungen werden mit
+   `503 Service Unavailable` abgelehnt.
+2. Laufende Handler dürfen bis `shutdown.timeout` abschließen.
+3. Läuft die Frist ab, während noch Handler aktiv sind, werden alle
+   Verbindungen geschlossen und `Serve` liefert `context.DeadlineExceeded`
+   (Exit-Code 1).
+4. Sobald keine Handler mehr laufen, werden verbliebene Leerlauf- und
+   Keep-Alive-Verbindungen nach einem kurzen Auslaufintervall von 100 ms
+   geschlossen und `Serve` liefert `nil` (Exit-Code 0). Die letzte Antwort
+   einschließlich `END_REQUEST` wird dabei noch vollständig übertragen.
+
+#### Sessions und verbleibende Einschränkungen
+
+- Sessions sind prozesslokal (In-Memory) wie im Standalone-Betrieb. Mehrere
+  VBXW-Prozesse hinter demselben Webserver teilen keine Sessions. Zulässig ist
+  daher ein Prozess oder ein Betrieb mit klebenden Verbindungen je Prozess.
+- FastCGI schützt den Endpunkt nicht selbst; der Schutz beruht vollständig auf
+  Unix-Socket-Rechten, Loopback-Bindung und Container-Isolation. Ein öffentlich
+  erreichbarer FastCGI-Endpunkt ist nicht vorgesehen.
+- Der FastCGI-Transport ist nicht TLS-verschlüsselt; TLS endet am Webserver.
+- Große Uploads sollten zusätzlich am Webserver begrenzt werden; VBXW begrenzt
+  den Body über `request.max_body` und antwortet bei Überschreitung mit `413`.
+- Die automatisierten Tests prüfen den FastCGI-Transport mit Go-Mitteln; ein
+  automatisierter Integrationstest mit realem Apache/nginx und ein
+  Docker-Praxistest stehen noch aus.
 
 ## 5. Serverkern
 
@@ -541,12 +786,19 @@ in `vbxw/service`:
 | macOS | launchd-Daemon `com.vbx.vbxw` |
 | Docker | Vordergrundprozess ohne Dienstmanager |
 
-`vbxw install` hinterlegt den vollständigen Konfigurationspfad. `uninstall`,
-`start`, `stop` und `status` arbeiten über den jeweiligen Dienstmanager.
-Windows meldet Start, Stop und Shutdown an den SCM und protokolliert im
-Dienstbetrieb ins Windows-Ereignisprotokoll; Linux schreibt auf die
-Standardfehlerausgabe (systemd-Journal), macOS in die per launchd
-konfigurierte Protokolldatei. Docker nutzt Standardausgabe und Standardfehler.
+`vbxw install` hinterlegt den vollständigen Konfigurationspfad und richtet ohne
+`-mode` den Standalone-Start ein; mit `-mode fastcgi` startet der Dienst den
+FastCGI-Responder (`<vbxw> -config <pfad> -mode fastcgi`). `uninstall`, `start`,
+`stop` und `status` arbeiten über den jeweiligen Dienstmanager. Windows meldet
+Start, Stop und Shutdown an den SCM und protokolliert im Dienstbetrieb ins
+Windows-Ereignisprotokoll; Linux schreibt auf die Standardfehlerausgabe
+(systemd-Journal), macOS in die per launchd konfigurierte Protokolldatei.
+Docker nutzt Standardausgabe und Standardfehler.
+
+Unter Linux empfiehlt sich für FastCGI-Dienste zusätzlich systemd-Socket-
+Aktivierung (`StandardInput=socket` in der Service-Unit und
+`fastcgi.network: "inherit"` in der Konfiguration); die vollständigen
+Beispiele stehen in [VBXW-FastCGI.md](VBXW-FastCGI.md).
 
 ### 6.2 Docker
 
@@ -569,6 +821,12 @@ Benutzer. Das Dockerfile setzt `VBXW_CONTAINER=1`; VBXW liest dann die
 - Der JIT belegt ausführbaren Speicher (`mmap` + `mprotect`). Das
   Standard-seccomp-Profil von Docker erlaubt das; das Image läuft ohne
   zusätzliche Capabilities und ohne privilegierten Modus.
+- Das Image enthält `vbxw` und `vbxw-fcgi`. Für FastCGI wird der Start
+  ausdrücklich umgestellt (z. B. `command: ["/usr/local/bin/vbxw", "-mode", "fastcgi"]`
+  oder `entrypoint: ["/usr/local/bin/vbxw-fcgi"]`). Ein FastCGI-Endpunkt wird
+  nicht über `ports:` veröffentlicht; bevorzugt wird ein gemeinsames
+  Socket-Volume mit einem getrennten nginx-Container (siehe Abschnitt 4.7 und
+  [VBXW-FastCGI.md](VBXW-FastCGI.md)).
 
 ```bash
 docker compose up -d --build
@@ -584,6 +842,12 @@ diese Plattform.
   `server.address` auf `127.0.0.1` setzen.
 - Für Netzwerkbetrieb TLS über `server.tls` aktivieren und die Standardports
   beachten.
+- Im FastCGI-Betrieb gilt `Secure=true` ausschließlich bei FastCGI-Parameter
+  `HTTPS=on|ON|1` durch den kontrollierten Webserver; Client-Header wie
+  `X-Forwarded-Proto` oder `HTTPS` werden nicht ausgewertet. Der FastCGI-Endpunkt
+  bindet nur an Unix-Socket oder Loopback; externe TCP-Adressen werden
+  abgelehnt. Einzelheiten und sichere Apache-/nginx-Beispiele stehen in
+  [VBXW-FastCGI.md](VBXW-FastCGI.md).
 - Mit `server.tls.pqc: true` bietet VBXW den hybriden Schlüsselaustausch
   `X25519MLKEM768` an und bleibt gleichzeitig mit klassischen Clients
   kompatibel. `false` beschränkt den Schlüsselaustausch auf klassische
@@ -691,17 +955,35 @@ Regeln:
   Pfadparameter, kodierte Schrägstriche, statische Dateien, Dotfiles,
   Pfadausbruch, Symlink-Ausbruch, Start/Shutdown, TLS, Panikschutz,
   Konfigurationsprüfung.
+- `vbxw/fastcgi`: Listener für Unix-Socket, TCP nur an Loopback, `inherit`,
+  Verweigerung unsicherer Socket-Rechte und fremder Dateien, Entfernen
+  verwaister Sockets, Fehler bei belegten Adressen; FastCGI-Transport mit
+  HTTPS-Vertrauensregel (inkl. wirkungsloser Client-Header), vollständiger
+  Parameterzuordnung, `REQUEST_URI`-Vorrang und Fallback, Body-Limit `413`,
+  ungültigen Requests mit weiter nutzbarem Server, Multipart, Status/Header/
+  Cookies, `HEAD`, Folgeanfragen, parallelen Verbindungen, Multiplexing und
+  kontrolliertem Shutdown (offene Keep-Alive-Verbindungen, `503` auf neuen
+  Anfragen, vollständige aktive Antworten, Fristablauf mit
+  `DeadlineExceeded`).
 - `vbxw/configfile`: Standardwerte, Standardports 80/443, ausdrücklicher
   Port, relative Pfade zur Konfigurationsdatei, unbekannte Felder, weitere
   Daten nach dem JSON, ungültige Adresse/Port/Dauer/Log-Stufe/Body-Limit,
   fehlendes Dokumentenverzeichnis sowie unvollständige und fehlerhafte
-  TLS-Angaben; zusätzlich Containerbetrieb: Erkennung über
-  `VBXW_CONTAINER=1`, Standardwerte, Umgebungsvariablen, TLS-Pflichtangaben,
-  Log-Ziel und die internen Listener.
+  TLS-Angaben; FastCGI-Standards, Socket-Rechte, Loopback-Prüfung, relative
+  Socket-Pfade und Konfigurationsprüfung; zusätzlich Containerbetrieb:
+  Erkennung über `VBXW_CONTAINER=1`, Standardwerte, Umgebungsvariablen,
+  TLS-Pflichtangaben, Log-Ziel, FastCGI-Umgebungsvariablen und die internen
+  Listener.
 - `cmd/vbxw`: Optionen und Befehle in beliebiger Reihenfolge, `-config` in
-  beiden Schreibweisen, Hilfe, Version und Fehlerfälle; zusätzlich
-  Container-Konfigurationsquelle, Protokollziel, Health-Endpunkt sowie
-  gemeinsamer Start und geordnetes Beenden mehrerer Listener.
+  beiden Schreibweisen, `-mode standalone|fastcgi`, Hilfe, Version und
+  Fehlerfälle; zusätzlich Container-Konfigurationsquelle, Protokollziel,
+  Health-Endpunkt sowie gemeinsamer Start und geordnetes Beenden mehrerer
+  Listener.
+- `cmd/internal/vbxwapp`: FastCGI-Listener, Middleware-Kette mit `Recover` und
+  maskierendem Zugriffsprotokoll sowie Ende-zu-Ende-Start über einen
+  Unix-Socket inklusive Shutdown und Socket-Aufräumen. `cmd/vbxw-fcgi` wird
+  mitgebaut und nutzt dieselbe Startlogik; für das eigenständige
+  Kommandozeilenprogramm existiert derzeit keine eigene Testdatei.
 - `vbxw/service`: Windows-Dienst und -Handler, systemd-Unit, launchd-Daemon
   und Ereignisprotokoll sind plattformspezifisch übersetzt und geprüft.
 - `vbxw/vbxhtml`: Ausführung eingebetteter Blöcke, gemeinsame Variablen,
@@ -738,6 +1020,7 @@ Regeln:
 | 6 | Sicherheit: Authentifizierung, CSRF/XSS, TLS, Uploads | umgesetzt (CSRF-Token, Upload-Absicherung, Session-Cookie mit Secure/SameSite, `Secure Dim` mit statischer und Laufzeitprüfung) |
 | 7 | JSON-Endpunkte, Datenbank, Middleware, Uploads, mehrere Anwendungen, Caching | offen |
 | 8 | Betrieb auf Windows, Linux, macOS und Docker, Deployment | teilweise (Windows-/Linux-Dienst, Docker-Image und Compose umgesetzt; Laufzeittest auf Docker und macOS-Build fehlen, JIT nur amd64) |
+| FastCGI | Zusätzlicher Betriebsmodus hinter Apache/nginx mit gemeinsamem Core | umgesetzt (Konzept 5a, Listener/Config/CLI, Shutdown, Tests, Doku; reale Apache-/nginx-Integration und Docker-Praxis offen) |
 
 ## 10. Offene Punkte
 
@@ -750,6 +1033,7 @@ Regeln:
 - Erweiterte Komponenten und Datenbindung (Phase 7): nicht implementiert.
 - Deployment-Dokumentation für Produktionsbetrieb (Phase 8): Container- und Dienstbefehle vorhanden, aber keine vollständige Deployment-Anleitung (Benutzer, Rechte, Firewall, Zertifikatserneuerung).
 - Docker-Image und `compose.yaml` sind vorhanden, wurden aber noch nicht auf einer Docker-Installation gebaut und betrieben. Offen sind der praktische Nachweis von JIT unter dem Standard-Sicherheitsprofil, Healthcheck, TLS über Compose, Persistenz und SIGTERM-Shutdown.
+- FastCGI: Die automatisierten Tests verwenden Go-FastCGI-Transporttests und einen Unix-Socket-Ende-zu-Ende-Test; reale Apache-/nginx-Installationen und ein Docker-Betrieb mit getrenntem Socket-Volume wurden hier nicht praktisch geprüft. `vbxw install` richtet ohne `-mode` den Standalone-Betrieb ein; FastCGI-Dienste werden mit `vbxw install -mode fastcgi` oder einer eigenen Dienstdefinition (`vbxw -config <datei> -mode fastcgi`) registriert. Sessions sind prozesslokal; ein Mehrprozessbetrieb mit gemeinsamem Session-Store ist nicht umgesetzt. Ein öffentlicher FastCGI-Endpunkt bleibt ausgeschlossen.
 - TLS: Zertifikatsdateien werden beim Start geprüft und geladen; automatische Erneuerung, HSTS und erweiterte TLS-Optionen fehlen.
 - HTML-Escaping: bereits vorhanden via `html/template`.
 - Secure-Kennzeichnung vertraulicher Variablen (`Secure Dim`): umgesetzt für

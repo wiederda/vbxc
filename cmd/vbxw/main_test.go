@@ -29,6 +29,28 @@ func TestParseArgsDefaults(t *testing.T) {
 	if opts.configPath != defaultConfig {
 		t.Errorf("configPath = %q", opts.configPath)
 	}
+	if opts.mode != modeStandalone {
+		t.Errorf("mode = %q, want %q", opts.mode, modeStandalone)
+	}
+}
+
+func TestParseArgsMode(t *testing.T) {
+	for _, args := range [][]string{
+		{"-mode", "fastcgi"},
+		{"--mode=FASTCGI"},
+		{"-config", "eigene.json", "-mode", "fastcgi"},
+	} {
+		opts, err := parseArgs(args)
+		if err != nil {
+			t.Fatalf("parseArgs(%v): %v", args, err)
+		}
+		if opts.mode != modeFastCGI {
+			t.Errorf("parseArgs(%v).mode = %q", args, opts.mode)
+		}
+		if opts.configPath == "" {
+			t.Errorf("parseArgs(%v): configPath fehlt", args)
+		}
+	}
 }
 
 func TestParseArgsCommandAndConfig(t *testing.T) {
@@ -42,6 +64,21 @@ func TestParseArgsCommandAndConfig(t *testing.T) {
 			t.Fatalf("parseArgs(%v): %v", args, err)
 		}
 		if opts.command != "install" || opts.configPath != "eigene.json" {
+			t.Errorf("parseArgs(%v) = %+v", args, opts)
+		}
+	}
+}
+
+func TestParseArgsInstallFastCGI(t *testing.T) {
+	for _, args := range [][]string{
+		{"install", "-config", "eigene.json", "-mode", "fastcgi"},
+		{"-mode", "fastcgi", "install", "-config=eigene.json"},
+	} {
+		opts, err := parseArgs(args)
+		if err != nil {
+			t.Fatalf("parseArgs(%v): %v", args, err)
+		}
+		if opts.command != "install" || opts.mode != modeFastCGI || opts.configPath != "eigene.json" {
 			t.Errorf("parseArgs(%v) = %+v", args, opts)
 		}
 	}
@@ -64,6 +101,11 @@ func TestParseArgsErrors(t *testing.T) {
 		{"-unbekannt"},
 		{"install", "extra"},
 		{"-config="},
+		{"-mode"},
+		{"-mode", "turbo"},
+		{"start", "-mode", "fastcgi"},
+		{"status", "-mode", "fastcgi"},
+		{"-mode", "fastcgi", "uninstall"},
 	} {
 		if _, err := parseArgs(args); err == nil {
 			t.Errorf("parseArgs(%v) wurde akzeptiert", args)
@@ -72,7 +114,7 @@ func TestParseArgsErrors(t *testing.T) {
 }
 
 func TestUsageListsCommands(t *testing.T) {
-	for _, want := range []string{"install", "uninstall", "start", "stop", "status", "-config"} {
+	for _, want := range []string{"install", "uninstall", "start", "stop", "status", "-config", "-mode", "fastcgi"} {
 		if !strings.Contains(usage(), want) {
 			t.Errorf("Hilfe enthält %q nicht", want)
 		}
@@ -93,6 +135,9 @@ func clearContainerEnv(t *testing.T) {
 		configfile.EnvTLSKey,
 		configfile.EnvLogLevel,
 		configfile.EnvLogTarget,
+		configfile.EnvFastCGINetwork,
+		configfile.EnvFastCGIAddress,
+		configfile.EnvFastCGISocketMode,
 	} {
 		t.Setenv(name, "")
 	}

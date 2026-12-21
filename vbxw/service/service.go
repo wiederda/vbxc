@@ -39,6 +39,15 @@ type InstallOptions struct {
 	// User ist unter Linux und macOS der Benutzer, unter dem der Dienst
 	// laufen soll. Leer bedeutet root.
 	User string
+
+	// Mode ist der Startmodus: "" oder "standalone" für den Standardbetrieb,
+	// "fastcgi" für den FastCGI-Responder.
+	Mode string
+}
+
+// fastCGI meldet, ob der Dienst im FastCGI-Modus gestartet werden soll.
+func (o InstallOptions) fastCGI() bool {
+	return strings.EqualFold(strings.TrimSpace(o.Mode), "fastcgi")
 }
 
 // RunOptions steuert den Dienstbetrieb.

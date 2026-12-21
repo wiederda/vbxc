@@ -7,14 +7,12 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"net"
 	"os"
 	"os/signal"
 	"syscall"
 
 	"vbxc/cmd/internal/vbxwapp"
 	"vbxc/vbxw/configfile"
-	"vbxc/vbxw/fastcgi"
 )
 
 // Version wird beim Build gesetzt.
@@ -45,6 +43,13 @@ func run(args []string) int {
 		fmt.Fprintln(os.Stderr, "vbxw-fcgi:", err)
 		return 1
 	}
+	// Alte Konfigurationen ohne fastcgi-Bereich verwendeten bei vbxw-fcgi
+	// immer den von stdin übergebenen Listener. Dieses Verhalten bleibt
+	// erhalten; ein konfigurierter fastcgi-Bereich hat Vorrang.
+	if !cfg.Container && !cfg.FastCGIConfigured() {
+		cfg.FastCGI.Network = "inherit"
+		cfg.FastCGI.Address = ""
+	}
 	logger, closer, err := vbxwapp.Logger(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "vbxw-fcgi:", err)
@@ -52,21 +57,9 @@ func run(args []string) int {
 	}
 	defer closer.Close()
 	slog.SetDefault(logger)
-	site, err := vbxwapp.NewSite(cfg, logger)
-	if err != nil {
-		logger.Error("Site konnte nicht gestartet werden", "err", err)
-		return 1
-	}
-	listener, err := net.FileListener(os.Stdin)
-	if err != nil {
-		logger.Error("FastCGI-Listener von stdin", "err", err)
-		return 1
-	}
-	defer listener.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	logger.Info("FastCGI gestartet", "address", listener.Addr().String())
-	if err := fastcgi.Serve(ctx, listener, site, cfg.ShutdownTimeout()); err != nil {
+	if err := vbxwapp.RunFastCGI(ctx, cfg, logger); err != nil {
 		logger.Error("FastCGI beendet mit Fehler", "err", err)
 		return 1
 	}

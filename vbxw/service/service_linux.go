@@ -42,19 +42,22 @@ func Install(opts InstallOptions) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(unitPath()); err == nil {
-		return fmt.Errorf("Dienst %q ist bereits installiert (%s)", Name, unitPath())
-	}
-
 	var b strings.Builder
 	b.WriteString("[Unit]\n")
 	b.WriteString("Description=" + Description + "\n")
 	b.WriteString("After=network.target\n\n")
 	b.WriteString("[Service]\n")
 	b.WriteString("Type=simple\n")
-	b.WriteString("ExecStart=" + systemdQuote(exe) + " -config " + systemdQuote(cfg) + "\n")
+	execStart := systemdQuote(exe) + " -config " + systemdQuote(cfg)
+	if opts.fastCGI() {
+		execStart += " -mode fastcgi"
+	}
+	b.WriteString("ExecStart=" + execStart + "\n")
 	b.WriteString("WorkingDirectory=" + systemdQuote(filepath.Dir(cfg)) + "\n")
 	if user := strings.TrimSpace(opts.User); user != "" {
+		if !validServiceUser(user) {
+			return fmt.Errorf("Benutzer %q ist für den Dienst ungültig", user)
+		}
 		b.WriteString("User=" + user + "\n")
 	}
 	b.WriteString("Restart=on-failure\n")
@@ -62,8 +65,21 @@ func Install(opts InstallOptions) error {
 	b.WriteString("[Install]\n")
 	b.WriteString("WantedBy=multi-user.target\n")
 
-	if err := os.WriteFile(unitPath(), []byte(b.String()), 0o644); err != nil {
+	f, err := os.OpenFile(unitPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("Dienst %q ist bereits installiert (%s)", Name, unitPath())
+		}
 		return fmt.Errorf("Unit-Datei schreiben: %w", err)
+	}
+	_, writeErr := io.WriteString(f, b.String())
+	closeErr := f.Close()
+	if writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr != nil {
+		_ = os.Remove(unitPath())
+		return fmt.Errorf("Unit-Datei schreiben: %w", writeErr)
 	}
 	if out, err := exec.Command("systemctl", "daemon-reload").CombinedOutput(); err != nil {
 		return fmt.Errorf("systemctl daemon-reload: %v: %s", err, strings.TrimSpace(string(out)))
@@ -127,6 +143,24 @@ func systemctl(action string) error {
 		return fmt.Errorf("systemctl %s %s: %v: %s", action, unitFile, err, strings.TrimSpace(string(out)))
 	}
 	return nil
+}
+
+// validServiceUser prüft einen Benutzernamen für die User=-Zeile der Unit.
+// Zeilenumbrüche oder Leerzeichen würden sonst weitere Unit-Einträge erlauben.
+func validServiceUser(user string) bool {
+	if user == "" {
+		return false
+	}
+	for i := 0; i < len(user); i++ {
+		c := user[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '_' || c == '-' || c == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // systemdQuote setzt ein Argument für ExecStart in Anführungszeichen. Prozent-

@@ -3,6 +3,7 @@ package configfile
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -231,5 +232,115 @@ func TestLoadRejectsInvalidBodyLimit(t *testing.T) {
 func TestLoadMissingFile(t *testing.T) {
 	if _, err := Load(filepath.Join(t.TempDir(), "fehlt.json")); err == nil {
 		t.Fatal("fehlende Datei wurde akzeptiert")
+	}
+}
+
+func TestLoadFastCGIDefaults(t *testing.T) {
+	dir, path := writeConfig(t, `{}`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.FastCGIConfigured() {
+		t.Error("fastcgi wurde ohne Sektion als konfiguriert gemeldet")
+	}
+	if cfg.FastCGISocketPerm() != 0o600 {
+		t.Errorf("socket_mode = %#o, want 0600", cfg.FastCGISocketPerm())
+	}
+	if runtime.GOOS == "windows" {
+		if cfg.FastCGI.Network != "tcp" || cfg.FastCGI.Address != "127.0.0.1:9000" {
+			t.Errorf("Windows-Standard = %+v", cfg.FastCGI)
+		}
+		return
+	}
+	if cfg.FastCGI.Network != "unix" {
+		t.Errorf("network = %q, want unix", cfg.FastCGI.Network)
+	}
+	if want := filepath.Join(dir, "vbxw-fcgi.sock"); cfg.FastCGI.Address != want {
+		t.Errorf("address = %q, want %q", cfg.FastCGI.Address, want)
+	}
+}
+
+func TestLoadFastCGIExplicitUnix(t *testing.T) {
+	dir, path := writeConfig(t, `{"fastcgi": {"network": "unix", "address": "run/fcgi.sock", "socket_mode": "0660"}}`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.FastCGIConfigured() {
+		t.Error("fastcgi wurde nicht als konfiguriert erkannt")
+	}
+	if cfg.FastCGI.Network != "unix" {
+		t.Errorf("network = %q", cfg.FastCGI.Network)
+	}
+	if want := filepath.Join(dir, "run", "fcgi.sock"); cfg.FastCGI.Address != want {
+		t.Errorf("address = %q, want %q", cfg.FastCGI.Address, want)
+	}
+	if cfg.FastCGISocketPerm() != 0o660 {
+		t.Errorf("socket_mode = %#o, want 0660", cfg.FastCGISocketPerm())
+	}
+}
+
+func TestLoadFastCGINetworkDefaults(t *testing.T) {
+	cases := []struct {
+		name    string
+		content string
+		network string
+		address string
+		wantAdr string
+	}{
+		{"inherit", `{"fastcgi": {"network": "inherit"}}`, "inherit", "", ""},
+		{"tcp", `{"fastcgi": {"network": "tcp"}}`, "tcp", "127.0.0.1:9000", "127.0.0.1:9000"},
+		{"tcp-ipv6", `{"fastcgi": {"network": "tcp", "address": "[::1]:9001"}}`, "tcp", "[::1]:9001", "[::1]:9001"},
+		{"unix-default", `{"fastcgi": {"network": "unix"}}`, "unix", "vbxw-fcgi.sock", ""},
+		{"upper-case", `{"fastcgi": {"network": "TCP"}}`, "tcp", "127.0.0.1:9000", "127.0.0.1:9000"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, path := writeConfig(t, tc.content)
+			cfg, err := Load(path)
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if cfg.FastCGI.Network != tc.network {
+				t.Errorf("network = %q, want %q", cfg.FastCGI.Network, tc.network)
+			}
+			want := tc.wantAdr
+			if want == "" && tc.network == "unix" {
+				want = filepath.Join(dir, tc.address)
+			}
+			if cfg.FastCGI.Address != want {
+				t.Errorf("address = %q, want %q", cfg.FastCGI.Address, want)
+			}
+		})
+	}
+}
+
+func TestLoadFastCGIRejectsUnsafe(t *testing.T) {
+	cases := map[string]string{
+		"network":             `{"fastcgi": {"network": "http"}}`,
+		"tcp-alle":            `{"fastcgi": {"network": "tcp", "address": "0.0.0.0:9000"}}`,
+		"tcp-ipv6-alle":       `{"fastcgi": {"network": "tcp", "address": "[::]:9000"}}`,
+		"tcp-lan":             `{"fastcgi": {"network": "tcp", "address": "192.168.1.10:9000"}}`,
+		"tcp-hostname":        `{"fastcgi": {"network": "tcp", "address": "localhost:9000"}}`,
+		"tcp-ohne-port":       `{"fastcgi": {"network": "tcp", "address": "127.0.0.1"}}`,
+		"tcp-port-null":       `{"fastcgi": {"network": "tcp", "address": "127.0.0.1:0"}}`,
+		"tcp-port-gross":      `{"fastcgi": {"network": "tcp", "address": "127.0.0.1:70000"}}`,
+		"unix-leer":           `{"fastcgi": {"network": "unix", "address": ""}}`,
+		"inherit-adresse":     `{"fastcgi": {"network": "inherit", "address": "127.0.0.1:9000"}}`,
+		"mode-andere":         `{"fastcgi": {"network": "unix", "socket_mode": "0644"}}`,
+		"mode-ausfuehrbar":    `{"fastcgi": {"network": "unix", "socket_mode": "0601"}}`,
+		"mode-ohne-schreiben": `{"fastcgi": {"network": "unix", "socket_mode": "0400"}}`,
+		"mode-ungueltig":      `{"fastcgi": {"network": "unix", "socket_mode": "abc"}}`,
+		"mode-zu-gross":       `{"fastcgi": {"network": "unix", "socket_mode": "06000"}}`,
+		"unbekanntes-feld":    `{"fastcgi": {"network": "unix", "listen": "ja"}}`,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, path := writeConfig(t, content)
+			if _, err := Load(path); err == nil {
+				t.Fatalf("Konfiguration wurde akzeptiert: %s", content)
+			}
+		})
 	}
 }

@@ -26,6 +26,9 @@ var containerEnvNames = []string{
 	EnvTLSPQC,
 	EnvLogLevel,
 	EnvLogTarget,
+	EnvFastCGINetwork,
+	EnvFastCGIAddress,
+	EnvFastCGISocketMode,
 }
 
 // clearContainerEnv setzt alle Docker-Variablen auf leer, damit die Tests
@@ -305,6 +308,72 @@ func TestLoadContainerIgnoresPQCWithoutTLS(t *testing.T) {
 	}
 	if cfg.Server.TLS.PQC != nil {
 		t.Errorf("PQC wurde ohne TLS übernommen: %v", *cfg.Server.TLS.PQC)
+	}
+}
+
+func TestLoadContainerFastCGIDefaults(t *testing.T) {
+	clearContainerEnv(t)
+	t.Setenv(EnvWebRoot, containerRoot(t))
+
+	cfg, err := LoadContainer()
+	if err != nil {
+		t.Fatalf("LoadContainer: %v", err)
+	}
+	if !cfg.FastCGIConfigured() {
+		t.Error("FastCGI im Container nicht als konfiguriert gemeldet")
+	}
+	if cfg.FastCGI.Network != "unix" {
+		t.Errorf("network = %q", cfg.FastCGI.Network)
+	}
+	if cfg.FastCGI.Address != defaultContainerFastCGIAddress {
+		t.Errorf("address = %q", cfg.FastCGI.Address)
+	}
+	if cfg.FastCGISocketPerm() != 0o600 {
+		t.Errorf("socket_mode = %#o", cfg.FastCGISocketPerm())
+	}
+}
+
+func TestLoadContainerFastCGIEnv(t *testing.T) {
+	clearContainerEnv(t)
+	t.Setenv(EnvWebRoot, containerRoot(t))
+	t.Setenv(EnvFastCGINetwork, "tcp")
+	t.Setenv(EnvFastCGIAddress, "127.0.0.1:9100")
+	t.Setenv(EnvFastCGISocketMode, "0660")
+
+	cfg, err := LoadContainer()
+	if err != nil {
+		t.Fatalf("LoadContainer: %v", err)
+	}
+	if cfg.FastCGI.Network != "tcp" || cfg.FastCGI.Address != "127.0.0.1:9100" {
+		t.Errorf("fastcgi = %+v", cfg.FastCGI)
+	}
+	if cfg.FastCGISocketPerm() != 0o660 {
+		t.Errorf("socket_mode = %#o", cfg.FastCGISocketPerm())
+	}
+}
+
+func TestLoadContainerFastCGIInherit(t *testing.T) {
+	clearContainerEnv(t)
+	t.Setenv(EnvWebRoot, containerRoot(t))
+	t.Setenv(EnvFastCGINetwork, "inherit")
+
+	cfg, err := LoadContainer()
+	if err != nil {
+		t.Fatalf("LoadContainer: %v", err)
+	}
+	if cfg.FastCGI.Network != "inherit" || cfg.FastCGI.Address != "" {
+		t.Errorf("fastcgi = %+v", cfg.FastCGI)
+	}
+}
+
+func TestLoadContainerFastCGIRejectsPublicTCP(t *testing.T) {
+	clearContainerEnv(t)
+	t.Setenv(EnvWebRoot, containerRoot(t))
+	t.Setenv(EnvFastCGINetwork, "tcp")
+	t.Setenv(EnvFastCGIAddress, "0.0.0.0:9000")
+
+	if _, err := LoadContainer(); err == nil {
+		t.Fatal("öffentliche FastCGI-Bindung wurde akzeptiert")
 	}
 }
 

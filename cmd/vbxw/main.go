@@ -39,14 +39,18 @@ func usage() string {
 	return fmt.Sprintf(`vbxw %s — Webserver für HTML-Seiten mit VBX-Code
 
 Aufruf:
-  vbxw [-config <datei>]
-  vbxw [-config <datei>] install|uninstall|start|stop|status
+  vbxw [-config <datei>] [-mode standalone|fastcgi]
+  vbxw [-config <datei>] [-mode fastcgi] install
+  vbxw uninstall|start|stop|status
   vbxw -h
   vbxw -version
 
 Ohne Befehl wird der Server gestartet. Alle Servereinstellungen stehen in
 einer config.json (Standard: config.json im aktuellen Verzeichnis). Relative
-Pfade in der Datei beziehen sich auf das Verzeichnis der Datei.
+Pfade in der Datei beziehen sich auf das Verzeichnis der Datei. Im Modus
+fastcgi nimmt VBXW Anfragen eines externen Webservers (Apache, nginx) am
+Bereich "fastcgi" der Konfiguration entgegen; ohne -mode bleibt der
+bisherige Standalone-Betrieb unverändert.
 
 Die Seiten liegen im Verzeichnis von server.root. HTML- und HTM-Dateien
 dürfen VBX-Codeblöcke enthalten:
@@ -62,6 +66,7 @@ Dateien werden statisch ausgeliefert.
 
 Optionen:
   -config <datei>   Konfigurationsdatei (Standard %s)
+  -mode <modus>     Servermodus: standalone (Standard) oder fastcgi
   -version          Version anzeigen
   -h                Hilfe anzeigen
 
@@ -73,7 +78,9 @@ Befehle:
   status            Dienststatus anzeigen
 
 Dienstbefehle benötigen in der Regel erhöhte Rechte. Die Installation
-hinterlegt den vollständigen Pfad der Konfigurationsdatei dauerhaft.
+hinterlegt den vollständigen Pfad der Konfigurationsdatei dauerhaft. Mit
+"-mode fastcgi" wird der Dienst als FastCGI-Responder eingerichtet; ohne
+-mode bleibt es beim Standalone-Betrieb.
 
 Hinweise:
   - Seiten werden beim ersten Zugriff übersetzt und bei Änderung der Datei
@@ -87,9 +94,15 @@ Hinweise:
   - Eine Dienstdatei (.vbb) wird nicht benötigt.`, Version, defaultConfig)
 }
 
+const (
+	modeStandalone = "standalone"
+	modeFastCGI    = "fastcgi"
+)
+
 type cliOptions struct {
 	command     string
 	configPath  string
+	mode        string
 	showHelp    bool
 	showVersion bool
 }
@@ -115,9 +128,9 @@ func run(args []string) int {
 
 	switch opts.command {
 	case "":
-		return serve(opts.configPath)
+		return serve(opts.configPath, opts.mode)
 	case "install":
-		return install(opts.configPath)
+		return install(opts.configPath, opts.mode)
 	case "uninstall", "start", "stop", "status":
 		return manage(opts.command)
 	default:
@@ -129,7 +142,7 @@ func run(args []string) int {
 // parseArgs liest Optionen und einen optionalen Befehl in beliebiger
 // Reihenfolge. Es gibt genau einen Befehl.
 func parseArgs(args []string) (cliOptions, error) {
-	opts := cliOptions{configPath: defaultConfig}
+	opts := cliOptions{configPath: defaultConfig, mode: modeStandalone}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		switch {
@@ -145,6 +158,14 @@ func parseArgs(args []string) (cliOptions, error) {
 			opts.configPath = args[i]
 		case strings.HasPrefix(arg, "-config=") || strings.HasPrefix(arg, "--config="):
 			opts.configPath = arg[strings.IndexByte(arg, '=')+1:]
+		case arg == "-mode" || arg == "--mode":
+			if i+1 >= len(args) {
+				return opts, errors.New("Option -mode benötigt einen Wert (standalone oder fastcgi)")
+			}
+			i++
+			opts.mode = strings.ToLower(strings.TrimSpace(args[i]))
+		case strings.HasPrefix(arg, "-mode=") || strings.HasPrefix(arg, "--mode="):
+			opts.mode = strings.ToLower(strings.TrimSpace(arg[strings.IndexByte(arg, '=')+1:]))
 		case strings.HasPrefix(arg, "-"):
 			return opts, fmt.Errorf("unbekannte Option %q", arg)
 		default:
@@ -157,11 +178,19 @@ func parseArgs(args []string) (cliOptions, error) {
 	if strings.TrimSpace(opts.configPath) == "" {
 		return opts, errors.New("Konfigurationsdatei fehlt")
 	}
+	switch opts.mode {
+	case modeStandalone, modeFastCGI:
+	default:
+		return opts, fmt.Errorf("unbekannter Modus %q (erwartet: standalone oder fastcgi)", opts.mode)
+	}
+	if opts.command != "" && opts.mode != modeStandalone && opts.command != "install" {
+		return opts, errors.New("Option -mode ist nur beim Serverstart und bei install zulässig")
+	}
 	return opts, nil
 }
 
-// serve lädt die Konfiguration und startet den Webserver.
-func serve(configPath string) int {
+// serve lädt die Konfiguration und startet den Webserver im gewählten Modus.
+func serve(configPath, mode string) int {
 	cfg, err := vbxwapp.LoadConfig(configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "vbxw: %v\n", err)
@@ -176,6 +205,9 @@ func serve(configPath string) int {
 	slog.SetDefault(logger)
 
 	runServer := func(ctx context.Context) error {
+		if mode == modeFastCGI {
+			return vbxwapp.RunFastCGI(ctx, cfg, logger)
+		}
 		return startServer(ctx, cfg, logger)
 	}
 
@@ -275,13 +307,13 @@ func shutdownServers(servers []*vbxw.Server, timeout time.Duration) error {
 }
 
 // install prüft die Konfiguration und registriert den Betriebssystemdienst.
-func install(configPath string) int {
+func install(configPath, mode string) int {
 	cfg, err := configfile.Load(configPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "vbxw: %v\n", err)
 		return 1
 	}
-	if err := service.Install(service.InstallOptions{ConfigPath: cfg.Path}); err != nil {
+	if err := service.Install(service.InstallOptions{ConfigPath: cfg.Path, Mode: mode}); err != nil {
 		fmt.Fprintf(os.Stderr, "vbxw: %v\n", err)
 		return 1
 	}

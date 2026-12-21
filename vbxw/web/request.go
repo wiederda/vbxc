@@ -1,6 +1,7 @@
 package web
 
 import (
+	"net/textproto"
 	"net/url"
 	"strings"
 )
@@ -54,6 +55,13 @@ func (r *Request) Header(name string) string {
 	if vals, ok := r.Headers[name]; ok && len(vals) > 0 {
 		return vals[0]
 	}
+	// Von net/http gesetzte Header sind kanonisch geschrieben; dieser
+	// direkte Zugriff vermeidet die Suche über alle Header.
+	if canonical := textproto.CanonicalMIMEHeaderKey(name); canonical != name {
+		if vals, ok := r.Headers[canonical]; ok && len(vals) > 0 {
+			return vals[0]
+		}
+	}
 	lower := strings.ToLower(name)
 	for k, vals := range r.Headers {
 		if strings.ToLower(k) == lower && len(vals) > 0 {
@@ -70,6 +78,11 @@ func (r *Request) HeaderValues(name string) []string {
 	}
 	if vals, ok := r.Headers[name]; ok {
 		return vals
+	}
+	if canonical := textproto.CanonicalMIMEHeaderKey(name); canonical != name {
+		if vals, ok := r.Headers[canonical]; ok {
+			return vals
+		}
 	}
 	lower := strings.ToLower(name)
 	for k, vals := range r.Headers {

@@ -109,12 +109,18 @@ func SafeSegment(segment string) bool {
 		if strings.ContainsRune(segment, ':') {
 			return false
 		}
+		// Windows ignoriert abschließende Punkte und Leerzeichen und ordnet
+		// Gerätenamen unabhängig vom Verzeichnis zu.
+		if strings.HasSuffix(segment, ".") || strings.HasSuffix(segment, " ") {
+			return false
+		}
 		name := segment
 		if i := strings.IndexByte(name, '.'); i >= 0 {
 			name = name[:i]
 		}
+		name = strings.TrimRight(name, " ")
 		switch strings.ToUpper(name) {
-		case "CON", "PRN", "AUX", "NUL",
+		case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$",
 			"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
 			"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
 			return false

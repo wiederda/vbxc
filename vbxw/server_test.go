@@ -16,6 +16,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -120,6 +121,87 @@ func TestServerCanRestart(t *testing.T) {
 			t.Fatalf("Shutdown %d: %v", i, err)
 		}
 		cancel()
+	}
+}
+
+func TestShutdownKeepsRestartedServer(t *testing.T) {
+	server := newTestServer(t)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var releaseOnce sync.Once
+	unblock := func() { releaseOnce.Do(func() { close(release) }) }
+	defer unblock()
+	server.Router().Get("/block", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(entered)
+		<-release
+		_, _ = io.WriteString(w, "ok")
+	}))
+
+	if err := server.Start(); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	addr := waitForAddr(t, server)
+
+	requestDone := make(chan struct{})
+	go func() {
+		defer close(requestDone)
+		response, err := http.Get("http://" + addr + "/block")
+		if err != nil {
+			return
+		}
+		_, _ = io.Copy(io.Discard, response.Body)
+		response.Body.Close()
+	}()
+	<-entered
+
+	shutdownDone := make(chan error, 1)
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		shutdownDone <- server.Shutdown(ctx)
+	}()
+
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		server.mu.Lock()
+		started := server.started
+		server.mu.Unlock()
+		if !started {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("Shutdown hat den Server nicht als beendet markiert")
+		}
+		time.Sleep(time.Millisecond)
+	}
+
+	if err := server.Start(); err != nil {
+		t.Fatalf("Neustart während Shutdown: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	}()
+	newAddr := waitForAddr(t, server)
+
+	unblock()
+	if err := <-shutdownDone; err != nil {
+		t.Fatalf("Shutdown: %v", err)
+	}
+	<-requestDone
+
+	if got := server.Addr(); got != newAddr {
+		t.Fatalf("Addr nach altem Shutdown = %q, erwartet %q", got, newAddr)
+	}
+	response, err := http.Get("http://" + newAddr + "/")
+	if err != nil {
+		t.Fatalf("GET auf neuen Server: %v", err)
+	}
+	body, _ := io.ReadAll(response.Body)
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || string(body) != "ok" {
+		t.Fatalf("Antwort des neuen Servers = %d %q", response.StatusCode, body)
 	}
 }
 

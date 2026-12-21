@@ -27,12 +27,45 @@ type Cookie struct {
 	SameSite string
 }
 
-// Valid meldet, ob Name und Wert gesetzt werden dürfen.
+// Valid meldet, ob Name, Wert und Attribute gesetzt werden dürfen. Werte mit
+// Steuerzeichen sowie Path und Domain mit Trennzeichen werden abgelehnt, damit
+// sie keinen zusätzlichen Header oder Cookie-Attribute einschleusen können.
 func (c Cookie) Valid() bool {
 	if !validToken(c.Name) {
 		return false
 	}
-	return !strings.ContainsAny(c.Value, "\r\n\x00;")
+	return validCookieValue(c.Value) && validCookiePath(c.Path) && validCookieDomain(c.Domain)
+}
+
+func validCookieValue(value string) bool {
+	for i := 0; i < len(value); i++ {
+		if value[i] < 0x20 || value[i] == 0x7f || value[i] == ';' {
+			return false
+		}
+	}
+	return true
+}
+
+func validCookiePath(path string) bool {
+	for i := 0; i < len(path); i++ {
+		if path[i] < 0x20 || path[i] == 0x7f || path[i] == ';' {
+			return false
+		}
+	}
+	return true
+}
+
+func validCookieDomain(domain string) bool {
+	for i := 0; i < len(domain); i++ {
+		c := domain[i]
+		switch {
+		case c >= 'a' && c <= 'z', c >= 'A' && c <= 'Z', c >= '0' && c <= '9':
+		case c == '.' || c == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // String erzeugt den Wert für einen Set-Cookie-Header.

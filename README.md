@@ -115,7 +115,15 @@ serverseitig ausgeführt und seine Ausgabe ersetzt den Block. Eine kompilierte
 `.vbb` wird nicht benötigt. Mit `vbxw install` kann VBXW als Windows-Dienst,
 systemd-Unit oder launchd-Daemon eingerichtet werden.
 
+Für den Betrieb hinter Apache oder nginx steht zusätzlich ein FastCGI-Modus
+bereit (`vbxw -mode fastcgi` bzw. `vbxw-fcgi`). Er nutzt denselben Core und
+bindet den FastCGI-Endpunkt standardmäßig nur an einen Unix-Socket (Linux/macOS)
+oder Loopback-TCP (Windows). Sichere Apache-/nginx-Beispiele sowie die
+HTTPS-Vertrauensregel stehen in
+[VBXW - FastCGI](docs/VBXW-FastCGI.md).
+
 Weitere Informationen: [VBXW - Webserver](docs/VBXW.md),
+[VBXW - FastCGI](docs/VBXW-FastCGI.md),
 [Freigegebene Namespaces](docs/VBXW-Namespaces.md) und
 [Web-Modul](md/web.md).
 

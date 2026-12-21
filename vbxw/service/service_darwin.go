@@ -43,10 +43,6 @@ func Install(opts InstallOptions) error {
 	if err != nil {
 		return err
 	}
-	if _, err := os.Stat(plistPath()); err == nil {
-		return fmt.Errorf("Dienst %q ist bereits installiert (%s)", Name, plistPath())
-	}
-
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>` + "\n")
 	b.WriteString(`<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">` + "\n")
@@ -57,6 +53,10 @@ func Install(opts InstallOptions) error {
 	b.WriteString("    <string>" + xmlEscape(exe) + "</string>\n")
 	b.WriteString("    <string>-config</string>\n")
 	b.WriteString("    <string>" + xmlEscape(cfg) + "</string>\n")
+	if opts.fastCGI() {
+		b.WriteString("    <string>-mode</string>\n")
+		b.WriteString("    <string>fastcgi</string>\n")
+	}
 	b.WriteString("  </array>\n")
 	b.WriteString("  <key>WorkingDirectory</key><string>" + xmlEscape(filepath.Dir(cfg)) + "</string>\n")
 	if user := strings.TrimSpace(opts.User); user != "" {
@@ -69,8 +69,21 @@ func Install(opts InstallOptions) error {
 	b.WriteString("</dict>\n")
 	b.WriteString("</plist>\n")
 
-	if err := os.WriteFile(plistPath(), []byte(b.String()), 0o644); err != nil {
+	f, err := os.OpenFile(plistPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("Dienst %q ist bereits installiert (%s)", Name, plistPath())
+		}
 		return fmt.Errorf("launchd-Datei schreiben: %w", err)
+	}
+	_, writeErr := io.WriteString(f, b.String())
+	closeErr := f.Close()
+	if writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr != nil {
+		_ = os.Remove(plistPath())
+		return fmt.Errorf("launchd-Datei schreiben: %w", writeErr)
 	}
 	if out, err := exec.Command("launchctl", "bootstrap", "system", plistPath()).CombinedOutput(); err != nil {
 		return fmt.Errorf("launchctl bootstrap: %v: %s", err, strings.TrimSpace(string(out)))

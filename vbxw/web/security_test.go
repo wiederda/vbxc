@@ -6,7 +6,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -258,6 +260,116 @@ func TestCleanFilename(t *testing.T) {
 	}
 	if strings.Contains(CleanFilename("../../x"), "/") {
 		t.Error("CleanFilename behält Pfadanteile")
+	}
+}
+
+func TestCookieValidationRejectsInjection(t *testing.T) {
+	valid := Cookie{
+		Name:     "sid",
+		Value:    "abc123",
+		Path:     "/app",
+		Domain:   ".example.com",
+		HttpOnly: true,
+		SameSite: SameSiteLax,
+	}
+	if !valid.Valid() {
+		t.Fatal("gültiger Cookie wurde abgelehnt")
+	}
+
+	invalid := []Cookie{
+		{Name: "sid", Value: "a\r\nb"},
+		{Name: "sid", Value: "a\nb"},
+		{Name: "sid", Value: "a;b"},
+		{Name: "sid", Value: "a", Path: "/\r\nSet-Cookie: evil=1"},
+		{Name: "sid", Value: "a", Path: "/x; HttpOnly"},
+		{Name: "sid", Value: "a", Domain: "example.com; HttpOnly"},
+		{Name: "sid", Value: "a", Domain: "example.com\r\nX-Test: 1"},
+		{Name: "sid", Value: "a", Domain: "exa mple.com"},
+		{Name: "sid\r\n", Value: "a"},
+	}
+	for _, cookie := range invalid {
+		if cookie.Valid() {
+			t.Errorf("ungültiger Cookie wurde akzeptiert: %+v", cookie)
+		}
+		resp := NewResponse()
+		if resp.AddCookie(cookie) {
+			t.Errorf("AddCookie akzeptierte: %+v", cookie)
+		}
+	}
+}
+
+func TestSaveUploadExclusiveAndConcurrent(t *testing.T) {
+	dir := t.TempDir()
+	upload := &Upload{Filename: "datei.txt", Data: []byte("Inhalt")}
+
+	const workers = 16
+	names := make(chan string, workers)
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			name, err := SaveUpload(upload, dir, "")
+			if err != nil {
+				errs <- err
+				return
+			}
+			names <- name
+		}()
+	}
+	wg.Wait()
+	close(names)
+	close(errs)
+	for err := range errs {
+		t.Fatalf("SaveUpload: %v", err)
+	}
+
+	seen := map[string]bool{}
+	for name := range names {
+		if seen[name] {
+			t.Errorf("Dateiname doppelt vergeben: %q", name)
+		}
+		seen[name] = true
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Errorf("Datei %q fehlt: %v", name, err)
+		} else if string(data) != "Inhalt" {
+			t.Errorf("Datei %q hat Inhalt %q", name, data)
+		}
+	}
+	if len(seen) != workers {
+		t.Errorf("%d Dateien gespeichert, erwartet %d", len(seen), workers)
+	}
+
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(filepath.Join(dir, "datei.txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o600 {
+			t.Errorf("Dateirechte = %o, erwartet 600", perm)
+		}
+	}
+}
+
+func TestCleanFilenameWindowsReserved(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows-spezifische Gerätenamen")
+	}
+	cases := map[string]string{
+		"CON":        "upload",
+		"CON.txt":    "upload.txt",
+		"NUL .txt":   "upload.txt",
+		"COM1 ":      "upload",
+		"CONIN$":     "upload",
+		"foo.":       "foo",
+		"normal.txt": "normal.txt",
+	}
+	for in, want := range cases {
+		if got := CleanFilename(in); got != want {
+			t.Errorf("CleanFilename(%q) = %q, erwartet %q", in, got, want)
+		}
 	}
 }
 

@@ -172,8 +172,12 @@ func (s *Server) Shutdown(ctx context.Context) error {
 		_ = srv.Close()
 	}
 	s.mu.Lock()
-	s.ln = nil
-	s.httpSrv = nil
+	// Ein paralleler Start kann bereits einen neuen Server gesetzt haben.
+	// Nur den eigenen Zustand zurücksetzen.
+	if s.httpSrv == srv {
+		s.ln = nil
+		s.httpSrv = nil
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return err

@@ -47,11 +47,15 @@ func Install(opts InstallOptions) error {
 		return fmt.Errorf("Dienst %q existiert bereits", Name)
 	}
 
+	args := []string{"-config", cfg}
+	if opts.fastCGI() {
+		args = append(args, "-mode", "fastcgi")
+	}
 	s, err := m.CreateService(Name, exe, mgr.Config{
 		DisplayName: DisplayName,
 		Description: Description,
 		StartType:   mgr.StartAutomatic,
-	}, "-config", cfg)
+	}, args...)
 	if err != nil {
 		return fmt.Errorf("Dienst anlegen: %w", err)
 	}

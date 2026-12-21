@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -133,10 +134,41 @@ func CleanFilename(name string) string {
 	}, name)
 	name = strings.TrimSpace(name)
 	name = strings.TrimLeft(name, ".")
+	if runtime.GOOS == "windows" {
+		// Windows ignoriert abschließende Punkte und Leerzeichen und ordnet
+		// reservierte Gerätenamen unabhängig vom Verzeichnis zu.
+		name = strings.TrimRight(name, " .")
+		if name == "" || name == "/" {
+			return "upload"
+		}
+		if windowsReservedName(name) {
+			return "upload" + filepath.Ext(name)
+		}
+	}
 	if name == "" || name == "/" {
 		return "upload"
 	}
 	return name
+}
+
+// windowsReservedName meldet, ob name unter Windows einen Gerätenamen
+// bezeichnet (auch mit Erweiterung oder angehängten Leerzeichen).
+func windowsReservedName(name string) bool {
+	name = strings.TrimRight(name, " .")
+	if name == "" {
+		return false
+	}
+	if i := strings.IndexByte(name, '.'); i >= 0 {
+		name = name[:i]
+	}
+	name = strings.TrimRight(name, " ")
+	switch strings.ToUpper(name) {
+	case "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$", "CLOCK$",
+		"COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+		"LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9":
+		return true
+	}
+	return false
 }
 
 // SaveUpload schreibt eine hochgeladene Datei in dir. Ohne filename wird der
@@ -171,32 +203,37 @@ func SaveUpload(u *Upload, dir, filename string) (string, error) {
 		return "", fmt.Errorf("upload: ungültiger Dateiname %q", filename)
 	}
 
-	final, err := freeName(target)
-	if err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(final, u.Data, 0o644); err != nil {
-		return "", err
-	}
-	return filepath.Base(final), nil
+	return writeExclusive(target, u.Data)
 }
 
-// freeName wählt einen noch freien Dateinamen.
-func freeName(target string) (string, error) {
-	if _, err := os.Stat(target); os.IsNotExist(err) {
-		return target, nil
-	} else if err != nil {
-		return "", err
-	}
+// writeExclusive legt die Datei atomar mit exklusivem Erzeugen an und wählt
+// bei einem Namenskonflikt einen freien Zählernamen. Ein vorhandener Eintrag
+// wird dadurch auch bei parallelen Uploads nie überschrieben.
+func writeExclusive(target string, data []byte) (string, error) {
 	ext := filepath.Ext(target)
 	base := strings.TrimSuffix(target, ext)
-	for i := 1; i < 10000; i++ {
-		candidate := fmt.Sprintf("%s-%d%s", base, i, ext)
-		if _, err := os.Stat(candidate); os.IsNotExist(err) {
-			return candidate, nil
-		} else if err != nil {
+	for i := 0; i < 10000; i++ {
+		candidate := target
+		if i > 0 {
+			candidate = fmt.Sprintf("%s-%d%s", base, i, ext)
+		}
+		f, err := os.OpenFile(candidate, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
 			return "", err
 		}
+		_, writeErr := f.Write(data)
+		closeErr := f.Close()
+		if writeErr == nil {
+			writeErr = closeErr
+		}
+		if writeErr != nil {
+			_ = os.Remove(candidate)
+			return "", writeErr
+		}
+		return filepath.Base(candidate), nil
 	}
 	return "", fmt.Errorf("upload: kein freier Dateiname für %q", filepath.Base(target))
 }

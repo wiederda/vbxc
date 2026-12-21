@@ -26,14 +26,20 @@ const (
 	EnvLogLevel   = "VBXW_LOG_LEVEL"
 	EnvLogTarget  = "VBXW_LOG_TARGET"
 
+	EnvFastCGINetwork    = "VBXW_FASTCGI_NETWORK"
+	EnvFastCGIAddress    = "VBXW_FASTCGI_ADDRESS"
+	EnvFastCGISocketMode = "VBXW_FASTCGI_SOCKET_MODE"
+
 	// Interne Standardports wie im nativen Betrieb. Compose erlaubt dem
 	// unprivilegierten Containerbenutzer das Binden über
 	// net.ipv4.ip_unprivileged_port_start=0. Die Host-Portfreigaben sind
 	// davon unabhängig.
-	defaultContainerRoot      = "/var/www/vbxw"
-	defaultContainerHTTPPort  = 80
-	defaultContainerHTTPSPort = 443
-	defaultContainerLogTarget = "stdout"
+	defaultContainerRoot           = "/var/www/vbxw"
+	defaultContainerHTTPPort       = 80
+	defaultContainerHTTPSPort      = 443
+	defaultContainerLogTarget      = "stdout"
+	defaultContainerFastCGINetwork = "unix"
+	defaultContainerFastCGIAddress = "/var/lib/vbxw/fastcgi.sock"
 )
 
 // Listener beschreibt einen internen HTTP- oder HTTPS-Listener.
@@ -54,6 +60,7 @@ func InContainer() bool {
 func LoadContainer() (*File, error) {
 	cfg := Default()
 	cfg.Container = true
+	cfg.fastcgiConfigured = true
 	cfg.Server.Address = envOrDefault(EnvBind, defaultAddress)
 	cfg.Server.Root = filepath.Clean(envOrDefault(EnvWebRoot, defaultContainerRoot))
 
@@ -103,6 +110,18 @@ func LoadContainer() (*File, error) {
 	if err := validateLogTarget(cfg.LogTarget); err != nil {
 		return nil, err
 	}
+
+	fastcgiNetwork := strings.ToLower(strings.TrimSpace(envOrDefault(EnvFastCGINetwork, defaultContainerFastCGINetwork)))
+	cfg.FastCGI.Network = fastcgiNetwork
+	switch fastcgiNetwork {
+	case "inherit":
+		cfg.FastCGI.Address = strings.TrimSpace(os.Getenv(EnvFastCGIAddress))
+	case "tcp":
+		cfg.FastCGI.Address = envOrDefault(EnvFastCGIAddress, "127.0.0.1:9000")
+	default:
+		cfg.FastCGI.Address = envOrDefault(EnvFastCGIAddress, defaultContainerFastCGIAddress)
+	}
+	cfg.FastCGI.SocketMode = envOrDefault(EnvFastCGISocketMode, defaultFastCGISocketMode)
 
 	if err := cfg.Validate(); err != nil {
 		return nil, err

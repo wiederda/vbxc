@@ -144,7 +144,7 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mu.RUnlock()
 	routes := r.routes.Load().routes
 
-	allowed := map[string]bool{}
+	var allowed map[string]bool
 	pathMatched := false
 	for _, rt := range routes {
 		params, ok := rt.match(parts)
@@ -153,6 +153,9 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		pathMatched = true
 		if !methodAllowed(rt.method, req.Method) {
+			if allowed == nil {
+				allowed = map[string]bool{}
+			}
 			addAllowed(allowed, rt.method)
 			continue
 		}
@@ -230,7 +233,8 @@ func splitPath(escaped string) ([]string, error) {
 }
 
 func (rt *route) match(parts []string) (map[string]string, bool) {
-	params := map[string]string{}
+	// Die Map wird nur bei tatsächlich erfassten Parametern angelegt.
+	var params map[string]string
 	index := 0
 	for _, segment := range rt.segments {
 		switch segment.kind {
@@ -243,11 +247,17 @@ func (rt *route) match(parts []string) (map[string]string, bool) {
 			if index >= len(parts) || parts[index] == "" {
 				return nil, false
 			}
+			if params == nil {
+				params = map[string]string{}
+			}
 			params[segment.value] = parts[index]
 			index++
 		case segmentCatchAll:
 			rest := strings.Join(parts[index:], "/")
 			if segment.value != "" {
+				if params == nil {
+					params = map[string]string{}
+				}
 				params[segment.value] = rest
 			}
 			index = len(parts)

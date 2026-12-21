@@ -12,6 +12,12 @@ import (
 	"time"
 )
 
+// drainDelay ist das kurze Auslaufintervall nach Abschluss aller Handler,
+// bevor verbliebene Leerlauf-/Keep-Alive-Verbindungen geschlossen werden.
+// In dieser Zeit schreibt net/http/fcgi die letzte Antwort samt
+// END_REQUEST-Datensatz zu Ende.
+const drainDelay = 100 * time.Millisecond
+
 // Serve übernimmt den Listener und beendet den Betrieb bei Abbruch von ctx.
 // Der Handler verwendet dieselbe Site wie der Standalone-Server.
 func Serve(ctx context.Context, listener net.Listener, handler http.Handler, grace time.Duration) error {
@@ -21,7 +27,12 @@ func Serve(ctx context.Context, listener net.Listener, handler http.Handler, gra
 	if grace <= 0 {
 		return errors.New("fastcgi: Shutdown-Frist muss positiv sein")
 	}
-	tracked := &trackedListener{Listener: listener, connections: make(map[*trackedConn]struct{}), drained: make(chan struct{})}
+	tracked := &trackedListener{
+		Listener:    listener,
+		connections: make(map[*trackedConn]struct{}),
+		idle:        make(chan struct{}),
+		drained:     make(chan struct{}),
+	}
 	guard := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !tracked.beginRequest() {
 			http.Error(w, "Server wird beendet", http.StatusServiceUnavailable)
@@ -43,12 +54,29 @@ func Serve(ctx context.Context, listener net.Listener, handler http.Handler, gra
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
 	select {
-	case <-tracked.drained:
-		return nil
+	case <-tracked.idle:
 	case <-timer.C:
 		tracked.closeConnections()
 		return fmt.Errorf("fastcgi: Shutdown-Frist abgelaufen: %w", context.DeadlineExceeded)
 	}
+	// Alle Handler sind beendet. Verbindungen, die inzwischen geschlossen
+	// wurden, müssen nicht mehr auslaufen.
+	select {
+	case <-tracked.drained:
+		return nil
+	default:
+	}
+	// Keep-Alive-/Leerlaufverbindungen schließen, nachdem die letzte Antwort
+	// vollständig geschrieben wurde. Die shutdown-Frist begrenzt nur aktive
+	// Handler; das Auslaufintervall bleibt kurz und fest.
+	drain := time.NewTimer(drainDelay)
+	defer drain.Stop()
+	select {
+	case <-tracked.drained:
+	case <-drain.C:
+		tracked.closeConnections()
+	}
+	return nil
 }
 
 type trackedListener struct {
@@ -57,6 +85,8 @@ type trackedListener struct {
 	connections map[*trackedConn]struct{}
 	requests    int
 	stopping    bool
+	idle        chan struct{}
+	idleOnce    sync.Once
 	drained     chan struct{}
 	drainOnce   sync.Once
 }
@@ -102,10 +132,15 @@ func (l *trackedListener) stop() {
 	_ = l.Listener.Close()
 }
 
-// checkDrained wird unter l.mu aufgerufen.
+// checkDrained wird unter l.mu aufgerufen. idle meldet, dass keine Handler
+// mehr laufen; drained zusätzlich, dass auch keine Verbindungen mehr offen
+// sind.
 func (l *trackedListener) checkDrained() {
-	if l.stopping && l.requests == 0 && len(l.connections) == 0 {
-		l.drainOnce.Do(func() { close(l.drained) })
+	if l.stopping && l.requests == 0 {
+		l.idleOnce.Do(func() { close(l.idle) })
+		if len(l.connections) == 0 {
+			l.drainOnce.Do(func() { close(l.drained) })
+		}
 	}
 }
 
