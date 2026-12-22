@@ -2,7 +2,7 @@
 //
 // Das Binary ist ein mit Go gebautes, auf die benötigten Namensräume
 // reduziertes Runtime-Profil. Das eigentliche VBX-Programm liegt als
-// Maschinencode im selben Binary (siehe Package vbxc/internal/vbxapp). Wird
+// Maschinencode im selben Binary (siehe Package vbx-core/vbxapp). Wird
 // das Profil ohne eingebettetes Programm gestartet, meldet es das und beendet
 // sich – es gibt keinen zweiten Betriebsmodus.
 package main
@@ -15,10 +15,10 @@ import (
 	"runtime"
 	"strings"
 
-	"vbxc/bytecode"
-	"vbxc/internal/vbxapp"
-	"vbxc/jit"
-	"vbxc/vm"
+	"vbx-core/bytecode"
+	"vbx-core/vbxapp"
+	"vbx-core/jit"
+	"vbx-core/vm"
 )
 
 // Version wird beim Bau der Profile per -ldflags gesetzt.

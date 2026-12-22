@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"vbxc/bytecode"
+	"vbx-core/bytecode"
 )
 
 func TestCheckRuntimeModules(t *testing.T) {

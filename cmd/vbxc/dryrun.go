@@ -7,11 +7,11 @@ import (
 	"sort"
 	"strings"
 
-	"vbxc/ast"
-	"vbxc/compiler"
-	"vbxc/parser"
-	"vbxc/plugin"
-	"vbxc/stdlib"
+	"vbx-core/ast"
+	"vbx-core/compiler"
+	"vbx-core/parser"
+	"vbx-core/plugin"
+	"vbx-core/stdlib"
 )
 
 type callWarning struct {

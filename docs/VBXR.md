@@ -183,7 +183,7 @@ Für den Plugin-Cache steht die Umgebungsvariable `VBX_PLUGIN_CACHE` zur Verfüg
 
 Der Pfad zur FFmpeg-Binary lässt sich über `VBX_FFMPEG` festlegen. Ohne Angabe sucht die Runtime `ffmpeg` beziehungsweise `ffmpeg.exe` über `PATH`.
 
-VBXD wertet dieselben Variablen aus und übernimmt sie bei `vbxd service install` in die Dienstdefinition (siehe `docs/VBXD.md`, Abschnitt 4.2).
+VBXD wertet dieselben Variablen aus und übernimmt sie bei `vbxd service install` in die Dienstdefinition (siehe Repository `vbxd`, `docs/VBXD.md`, Abschnitt 4.2).
 
 Eine `.vbb`-Datei enthält die benötigten externen WASM-Plugin-Dateien nicht automatisch.
 
@@ -226,4 +226,4 @@ Die Runtime-Auswahl erfolgt damit bereits bei der Erstellung des Programms. `vbx
 Weitere Informationen:
 
 - [VBXC.md](VBXC.md)
-- [VBXD.md](VBXD.md)
+- VBXD: Repository `vbxd`, `docs/VBXD.md`

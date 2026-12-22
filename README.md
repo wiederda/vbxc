@@ -17,6 +17,8 @@ VBX besteht aus vier eigenständigen Programmen:
 
 Die Komponenten haben klar getrennte Aufgaben. Insbesondere werden normale VBB-Programme und Dienst-VBB-Programme von den jeweils dafür vorgesehenen Runtimes ausgeführt. VBXW ist von VBXD unabhängig und verwendet dessen API-Modul `api` nicht.
 
+Der gemeinsame Go-Kern (Parser, Compiler, Bytecode, Laufzeit, Standardbibliothek, JIT und Signierung) liegt im eigenen Modul `vbx-core` und wird von VBXC, VBXR, VBXD und VBXW über `vbx-core/...`-Imports genutzt. Im Repository `vbxc` ist er über `replace vbx-core => ../vbx-core` eingebunden. VBXD und VBXW liegen in den eigenen Repositories `vbxd` und `vbxw` und binden `vbx-core` genauso ein.
+
 ## Features
 
 - An vb.net angelehnte Syntax
@@ -72,7 +74,7 @@ vbxc build windows MeinDienst.vb
 VBXR stellt das Dienst-Modul `api` nicht bereit; interaktive Programme nutzen
 für HTTP-Aufrufe die `net.*`-Funktionen.
 
-Weitere Informationen: [VBXD – Dienst-Runtime](docs/VBXD.md).
+Weitere Informationen zur Dienst-Runtime stehen im Repository `vbxd` unter `docs/VBXD.md`.
 
 ### Eigenständige Programme
 
@@ -92,72 +94,23 @@ VBXD. Details: [VBXC – Standalone-Programme](docs/VBXC.md#44-standalone-progra
 
 ### Webserver
 
-VBXW liefert HTML-Seiten aus und führt darin eingebettete VBX-Codeblöcke aus.
-Die Einstellungen stehen in einer `config.json`:
-
-```json
-{
-  "server": { "root": "./www", "address": "127.0.0.1", "port": 8080 },
-  "logging": { "level": "info" }
-}
-```
-
-```bash
-vbxw
-```
-
-```html
-<h1>Hallo <vbx>web.Write(web.Html(web.Query("name", "Welt")))</vbx></h1>
-```
-
-Das HTML außerhalb der Blöcke bleibt unverändert; jeder `<vbx>`-Block wird
-serverseitig ausgeführt und seine Ausgabe ersetzt den Block. Eine kompilierte
-`.vbb` wird nicht benötigt. Mit `vbxw install` kann VBXW als Windows-Dienst,
-systemd-Unit oder launchd-Daemon eingerichtet werden.
-
-Für den Betrieb hinter Apache oder nginx steht zusätzlich ein FastCGI-Modus
-bereit (`vbxw -mode fastcgi` bzw. `vbxw-fcgi`). Er nutzt denselben Core und
-bindet den FastCGI-Endpunkt standardmäßig nur an einen Unix-Socket (Linux/macOS)
-oder Loopback-TCP (Windows). Sichere Apache-/nginx-Beispiele sowie die
-HTTPS-Vertrauensregel stehen in
-[VBXW - FastCGI](docs/VBXW-FastCGI.md).
-
-Weitere Informationen: [VBXW - Webserver](docs/VBXW.md),
-[VBXW - FastCGI](docs/VBXW-FastCGI.md),
-[Freigegebene Namespaces](docs/VBXW-Namespaces.md) und
-[Web-Modul](md/web.md).
-
-Ein vollständiges, lauffähiges Beispiel mit Startseite, Session-Zähler,
-Fragment/AJAX und Kontaktformular liegt unter
-[`beispiele/vbxw-demo`](beispiele/vbxw-demo/). Start aus dem
-Repository-Stamm:
-
-```bash
-go run ./cmd/vbxw -config beispiele/vbxw-demo/config.json
-```
-
-Danach ist die Demo unter `http://127.0.0.1:9080/` erreichbar.
-
-Für den Containerbetrieb liegen `Dockerfile` und `compose.yaml` bereit. Das
-Image setzt `VBXW_CONTAINER=1`; die Konfiguration erfolgt über
-`VBXW_*`-Umgebungsvariablen in Compose statt über eine `config.json`.
-
-VBXD wird getrennt davon mit `Dockerfile.vbxd` und `compose.vbxd.yaml`
-betrieben. Er verwendet weiterhin die vorhandene `vbxd.json`;
-`VBXD_CONTAINER`, `VBXD_CONFIG` und `VBXD_HOME` legen Containerstart,
-Konfigurations- und Datenpfad fest. Ein Beispiel steht unter `deploy/vbxd/`,
-die technische Beschreibung in [VBXD - Dienst](docs/VBXD.md), Abschnitt 5.1.
+VBXW ist der eigenständige Webserver für HTML-Seiten mit eingebettetem
+VBX-Code. Er liegt im eigenen Repository `vbxw` und nutzt den gemeinsamen Kern
+`vbx-core`. Konfiguration, Betrieb, FastCGI-Modus, Containerbetrieb
+(`Dockerfile`, `compose.yaml`), Beispiele (`beispiele/vbxw-demo`) und
+Dokumentation (`docs/VBXW.md`, `docs/VBXW-FastCGI.md`,
+`docs/VBXW-Namespaces.md`, `md/web.md`) werden dort gepflegt.
 
 ## Dokumentation
 
 Die technische Dokumentation ist in separate Dokumente aufgeteilt:
 
-- [VBXC – Compiler](docs/VBXC.md)
-- [VBXR – Runtime](docs/VBXR.md)
-- [VBXD – Windows-Dienst](docs/VBXD.md)
-- [VBXW – Webserver](docs/VBXW.md)
-- [VBXW – Freigegebene Namespaces und Secure Dim](docs/VBXW-Namespaces.md)
-- [Web-Modul](md/web.md)
+- [VBXC - Compiler](docs/VBXC.md)
+- [VBXR - Runtime](docs/VBXR.md)
+- VBXD - Windows-Dienst: Repository `vbxd`, `docs/VBXD.md`
+- VBXW - Webserver: Repository `vbxw`, `docs/VBXW.md`
+- VBXW - Freigegebene Namespaces und Secure Dim: Repository `vbxw`, `docs/VBXW-Namespaces.md`
+- Web-Modul: Repository `vbxw`, `md/web.md`
 - [Passwort-Modul](md/password.md)
 
 ## Modul-System

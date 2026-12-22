@@ -6,9 +6,9 @@ import (
 	"sort"
 	"strings"
 
-	"vbxc/plugin"
-	"vbxc/stdlib"
-	"vbxc/value"
+	"vbx-core/plugin"
+	"vbx-core/stdlib"
+	"vbx-core/value"
 )
 
 type cliShortcut struct {

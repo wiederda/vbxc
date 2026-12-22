@@ -4,9 +4,9 @@ import (
 	"sort"
 	"strings"
 
-	"vbxc/bytecode"
-	"vbxc/internal/vbxapp"
-	"vbxc/stdlib"
+	"vbx-core/bytecode"
+	"vbx-core/vbxapp"
+	"vbx-core/stdlib"
 )
 
 // Analysis beschreibt den Namensraumbedarf eines kompilierten Programms.

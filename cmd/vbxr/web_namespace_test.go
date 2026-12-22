@@ -3,7 +3,7 @@ package main
 import (
 	"testing"
 
-	"vbxc/stdlib"
+	"vbx-core/stdlib"
 )
 
 // TestVBXRDoesNotProvideWebNamespace prüft, dass VBXR den ausschließlich zu

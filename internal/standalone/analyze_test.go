@@ -4,7 +4,7 @@ import (
 	"reflect"
 	"testing"
 
-	"vbxc/bytecode"
+	"vbx-core/bytecode"
 )
 
 func TestAnalyzeUsesDirectivesAndCalls(t *testing.T) {

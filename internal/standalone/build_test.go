@@ -11,10 +11,10 @@ import (
 	"testing"
 	"testing/fstest"
 
-	"vbxc/bytecode"
-	"vbxc/compiler"
-	"vbxc/internal/vbxapp"
-	"vbxc/parser"
+	"vbx-core/bytecode"
+	"vbx-core/compiler"
+	"vbx-core/vbxapp"
+	"vbx-core/parser"
 )
 
 // testProfiles liefert das eingebettete Profilverzeichnis des Repositories.

@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"vbxc/bytecode"
-	"vbxc/vbbsign"
+	"vbx-core/bytecode"
+	"vbx-core/vbbsign"
 )
 
 func chunkWithProcs(names ...string) *bytecode.Chunk {

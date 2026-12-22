@@ -11,9 +11,9 @@ import (
 	"strings"
 	"time"
 
-	"vbxc/bytecode"
-	"vbxc/internal/vbxapp"
-	"vbxc/jit"
+	"vbx-core/bytecode"
+	"vbx-core/vbxapp"
+	"vbx-core/jit"
 )
 
 // Options steuert einen Standalone-Build.

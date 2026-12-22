@@ -162,15 +162,26 @@ angelegt wird. Bei einem Verstoß endet der Build mit Fehlercode und einer
 Meldung mit Quelldatei und Zeile; es entsteht keine VBB-Datei.
 
 - Timer-Namen sind innerhalb eines Dienstes eindeutig; Groß- und
-  Kleinschreibung wird nicht unterschieden. Ein doppelter `timer.Start` oder
-  `timer.StartDaily` ist ein Fehler, ebenso derselbe Name für beide Arten.
+  Kleinschreibung wird nicht unterschieden. Ein doppelter `timer.Start*`-Aufruf
+  ist ein Fehler, ebenso derselbe Name für Timer unterschiedlicher
+  Zeitplanarten.
 - Jeder in `OnStart` gestartete Timer muss in `OnStop` gestoppt werden.
 - `OnStop` darf keinen Timer stoppen, der nicht in `OnStart` gestartet wurde.
 - `timer.StopAll()` in `OnStop` gilt als vollständige Bereinigung.
-- Timer-Namen in `timer.Start`, `timer.StartDaily` und `timer.Stop` müssen
+- Timer-Namen in `timer.Start`, `timer.StartOnce`, `timer.StartDaily`,
+  `timer.StartWeekly`, `timer.StartMonthly`, `timer.StartMonthlyWeekday` und
+  `timer.Stop` müssen
   Zeichenketten-Literale sein; dynamische Namen werden abgelehnt.
-- Die Uhrzeit in `timer.StartDaily` muss ein Literal im Format `"HH:MM"` sein;
-  ungültige Werte werden beim Bauen gemeldet.
+- Die Uhrzeit in `timer.StartDaily`, `timer.StartWeekly`,
+  `timer.StartMonthly` und `timer.StartMonthlyWeekday` muss ein Literal im
+  Format `"HH:MM"` sein; ungültige
+  Werte werden beim Bauen gemeldet.
+- Der Wochentag in `timer.StartWeekly` und `timer.StartMonthlyWeekday` muss ein
+  Literal im gültigen Bereich
+  sein (Zahl 1-7 oder bekannter Wochentagsname). Der Monatstag in
+  `timer.StartMonthly` muss ein Zahlen-Literal von 1 bis 31 sein. Die Nummer
+  des Wochentags im Monat in `timer.StartMonthlyWeekday` muss ein
+  Zahlen-Literal von 1 bis 5 oder -1 bis -5 sein.
 
 ### 4.2 Eigenschaften
 
@@ -540,5 +551,5 @@ VBXW benötigt VBXC nicht: Es liest HTML-/HTM-Dateien, führt die eingebetteten 
 Die jeweiligen Aufgaben und Schnittstellen sind in den separaten Dokumenten beschrieben:
 
 - [VBXR.md](VBXR.md)
-- [VBXD.md](VBXD.md)
-- [VBXW.md](VBXW.md)
+- VBXD: Repository `vbxd`, `docs/VBXD.md`
+- VBXW: Repository `vbxw`, `docs/VBXW.md`

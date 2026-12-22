@@ -28,17 +28,17 @@ import (
 	"strings"
 	"time"
 
-	"vbxc/ast"
-	"vbxc/bytecode"
-	"vbxc/compiler"
-	"vbxc/evaluator"
+	"vbx-core/ast"
+	"vbx-core/bytecode"
+	"vbx-core/compiler"
+	"vbx-core/evaluator"
 	"vbxc/internal/standalone"
-	"vbxc/jit"
-	"vbxc/lexer"
-	"vbxc/parser"
-	"vbxc/plugin"
-	"vbxc/stdlib"
-	"vbxc/vbbsign"
+	"vbx-core/jit"
+	"vbx-core/lexer"
+	"vbx-core/parser"
+	"vbx-core/plugin"
+	"vbx-core/stdlib"
+	"vbx-core/vbbsign"
 )
 
 // Version wird beim Build per -ldflags "-X main.Version=..." gesetzt.

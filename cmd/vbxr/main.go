@@ -7,9 +7,9 @@ import (
 	"os"
 	"strings"
 
-	"vbxc/bytecode"
-	"vbxc/jit"
-	"vbxc/vm"
+	"vbx-core/bytecode"
+	"vbx-core/jit"
+	"vbx-core/vm"
 )
 
 // Version wird beim Build per -ldflags "-X main.Version=..." gesetzt.
